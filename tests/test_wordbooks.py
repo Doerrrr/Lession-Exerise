@@ -130,7 +130,7 @@ class RepositoryTests(unittest.TestCase):
         self.assertIsNotNone(repo.get("xyzzy"))
         sources = repo.source_counts()
         custom_sources = [s for s in sources if s["book"] == "custom"]
-        self.assertEqual(len(custom_sources), 2)
+        self.assertEqual(len(custom_sources), 3)
         summaries = repo.custom_book_summaries()
         self.assertEqual(summaries[0]["count"], 3)
 

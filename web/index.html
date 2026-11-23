@@ -141,6 +141,7 @@
 
         <div class="start-row">
           <div id="pool-hint" class="pool-hint">—</div>
+          <button id="select-review" class="ghost hidden" type="button">切到复习本</button>
           <button id="start-btn" class="primary big" type="button">开始听写 <span>→</span></button>
         </div>
       </div>
@@ -148,7 +149,7 @@
       <aside class="side-stack">
         <div class="paper-card rule-card">
           <div class="card-head"><h2>新词本规则</h2></div>
-          <p>连续答对 <b id="rule-threshold">5</b> 次后进入「已掌握」，到期优先复习。</p>
+          <p>听过的词移入「复习本」。连续答对 <b id="rule-threshold">5</b> 次后进入「已掌握」，到期优先复习。</p>
           <p>复习答对会延长间隔；答错回到新词本，连对 <b id="rule-relearning-threshold">4</b> 次恢复掌握。</p>
           <p>标记「熟识」的词会退出抽题，可在「已掌握」里取消。</p>
           <button class="link-btn" data-nav="books" type="button">打开词本 →</button>
@@ -232,7 +233,7 @@
   <!-- ============================ 词本 ============================ -->
   <section id="view-books" class="view">
     <div class="page-head">
-      <div><p class="eyebrow">词本</p><h1>新词本 · 错题本 · 已掌握</h1></div>
+      <div><p class="eyebrow">词本</p><h1>新词本 · 复习本 · 错题本 · 已掌握</h1></div>
       <div class="page-actions">
         <button id="start-wrongbook" class="primary" type="button">用错题本开始</button>
         <button id="export-book" class="ghost" type="button">导出</button>
@@ -242,6 +243,7 @@
       <div class="book-toolbar">
         <div class="tabs" id="book-tabs">
           <button data-book="new" class="active" type="button">新词本</button>
+          <button data-book="review" type="button">复习本</button>
           <button data-book="wrong" type="button">错题本</button>
           <button data-book="mastered" type="button">已掌握</button>
           <button data-book="all" type="button">全部</button>

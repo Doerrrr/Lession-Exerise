@@ -17,25 +17,25 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "default_repeat": 1,
 }
 
-# A source combines a vocabulary level with a book (new / wrong / all).
+# A source combines a vocabulary level with a book.
 # The order here is the order shown in the UI.
 SOURCES: list[dict[str, str]] = [
     {"id": "new_cet4", "name": "四级·新词本", "level": "cet4", "book": "new",
-     "desc": "四级词库里还没连续答对 5 次的词"},
+     "desc": "只抽还没听过的词"},
     {"id": "new_cet6", "name": "六级·新词本", "level": "cet6", "book": "new",
-     "desc": "六级词库里还没连续答对 5 次的词（含四级重合词）"},
+     "desc": "只抽还没听过的词"},
     {"id": "new_cet6_new", "name": "六级新增·新词本", "level": "cet6_new", "book": "new",
-     "desc": "只含六级新增、不含四级重合的词"},
+     "desc": "只抽还没听过的词"},
     {"id": "new_ielts", "name": "雅思·新词本", "level": "ielts", "book": "new",
-     "desc": "雅思词库中还未掌握的词"},
+     "desc": "只抽还没听过的词"},
     {"id": "new_cet4_listening", "name": "四级听力·新词本", "level": "cet4_listening", "book": "new",
-     "desc": "按四级听力原文中实际出现次数取候选"},
+     "desc": "只抽还没听过的词"},
     {"id": "new_cet6_listening", "name": "六级听力·新词本", "level": "cet6_listening", "book": "new",
-     "desc": "按六级听力原文中实际出现次数取候选"},
+     "desc": "只抽还没听过的词"},
     {"id": "new_all", "name": "全部·新词本", "level": "all", "book": "new",
-     "desc": "所有词库中还未掌握的词"},
+     "desc": "只抽还没听过的词"},
     {"id": "wrong_all", "name": "错题本", "level": "all", "book": "wrong",
-     "desc": "答错过、且还没掌握的词（属于新词本的一部分）"},
+     "desc": "答错过、且还没掌握的词"},
     {"id": "wrong_ielts", "name": "雅思·错题本", "level": "ielts", "book": "wrong",
      "desc": "雅思词库里答错过、且还没掌握的词"},
     {"id": "all_cet4", "name": "四级·全部词库", "level": "cet4", "book": "all",
@@ -51,7 +51,6 @@ SOURCES: list[dict[str, str]] = [
     {"id": "all_all", "name": "全部词库", "level": "all", "book": "all",
      "desc": "所有词库，包含已掌握词"},
 ]
-SOURCE_BY_ID: dict[str, dict[str, str]] = {s["id"]: s for s in SOURCES}
 DEFAULT_SOURCE = "new_cet4"
 
 LEVEL_NAMES = {
@@ -63,6 +62,13 @@ LEVEL_NAMES = {
     "cet4_listening": "四级听力",
     "cet6_listening": "六级听力",
 }
+
+SOURCES.extend(
+    {"id": f"review_{level}", "name": f"{label}·复习本", "level": level, "book": "review",
+     "desc": "已听待巩固词，到期后优先复习已掌握词"}
+    for level, label in LEVEL_NAMES.items()
+)
+SOURCE_BY_ID: dict[str, dict[str, str]] = {source["id"]: source for source in SOURCES}
 
 SESSION_ID_RE = re.compile(r"^[0-9]{8}-[0-9]{6}-[0-9a-f]{4}$")
 WORD_KEY_RE = re.compile(r"^[a-z][a-z'’\-]*$")

@@ -6,6 +6,7 @@ from typing import Any
 
 from .config import now_iso
 from .progress import Progress, derive
+from .sheet import played_numbers
 from .store import (
     answers_json_path,
     answers_md_path,
@@ -33,25 +34,37 @@ VERDICT_LABELS = {
 # progress over all applied checks
 # ---------------------------------------------------------------------------
 
-def load_events(data_dir: str | Path, exclude_session_id: str | None = None) -> list[dict[str, Any]]:
-    sessions = {s["id"]: s for s in list_sessions(data_dir)}
+def learning_items(session: dict[str, Any], check: dict[str, Any]) -> list[dict[str, str]]:
+    tracked = isinstance(session.get("played_numbers"), list)
+    played = played_numbers(session) if tracked else set()
+    return [
+        {"word": str(item["word"]), "verdict": str(item.get("verdict") or "")}
+        for item in check.get("items") or []
+        if item.get("word") and (
+            not tracked or item.get("verdict") in {"correct", "wrong"} or item.get("n") in played
+        )
+    ]
+
+
+def load_events(
+    data_dir: str | Path, exclude_session_id: str | None = None, *,
+    sessions: dict[str, dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
+    if sessions is None:
+        sessions = {session["id"]: session for session in list_sessions(data_dir)}
     events: list[dict[str, Any]] = []
     for check in list_checks(data_dir):
         session_id = str(check.get("session_id") or "")
         if not session_id or session_id == exclude_session_id:
             continue
-        session = sessions.get(session_id)
+        session = sessions.get(session_id, {})
         created_at = (
-            (session or {}).get("created_at")
+            session.get("created_at")
             or check.get("session_created_at")
             or check.get("applied_at")
             or ""
         )
-        items = [
-            {"word": str(item.get("word") or ""), "verdict": str(item.get("verdict") or "")}
-            for item in (check.get("items") or [])
-            if item.get("word")
-        ]
+        items = learning_items(session, check)
         events.append({
             "session_id": session_id,
             "created_at": created_at,
@@ -66,22 +79,33 @@ def build_progress(
     threshold: int | None = None,
     exclude_session_id: str | None = None,
 ) -> Progress:
+    settings = load_settings(data_dir)
     if threshold is None:
-        threshold = int(load_settings(data_dir).get("threshold", 5))
-    events = load_events(data_dir, exclude_session_id=exclude_session_id)
-    resets = load_resets(data_dir)
-    return derive(events, threshold, resets, load_familiar_words(data_dir))
+        threshold = settings["threshold"]
+    sessions = {session["id"]: session for session in list_sessions(data_dir)}
+    events = load_events(data_dir, exclude_session_id, sessions=sessions)
+    return derive(
+        events, threshold, load_resets(data_dir), load_familiar_words(data_dir),
+        sessions=sessions.values(), heard_since=settings.get("heard_history_since"),
+    )
 
 
-def book_counts(progress: Progress, total_words: int) -> dict[str, int]:
-    counts = progress.counts()
-    mastered = min(counts["mastered"], total_words)
+def book_counts(
+    progress: Progress, total_words: int, *, catalog_keys: set[str] | None = None,
+) -> dict[str, int]:
+    mastered = {key for key, state in progress.states.items() if state.mastered}
+    wrong = {key for key, state in progress.states.items() if state.wrong_count and not state.mastered}
+    heard = progress.heard_words
+    if catalog_keys is not None:
+        mastered = mastered & catalog_keys
+        wrong = wrong & catalog_keys
+        heard = heard & catalog_keys
     return {
         "total": total_words,
-        "new": max(0, total_words - mastered),
-        "wrong": counts["wrong"],
-        "mastered": mastered,
-        "seen": counts["seen"],
+        "new": max(0, total_words - len(heard | mastered)),
+        "wrong": len(wrong),
+        "mastered": min(len(mastered), total_words),
+        "seen": len(heard),
         "threshold": progress.threshold,
     }
 
@@ -116,6 +140,7 @@ def session_summary(data_dir: str | Path, session: dict[str, Any]) -> dict[str, 
         "seed": session.get("seed"),
         "count": session.get("count"),
         "heard_count": session.get("heard_count"),
+        "played_count": len(played_numbers(session)),
         "pool_size": session.get("pool_size"),
         "status": status,
         "accuracy": (summary or {}).get("accuracy"),
@@ -186,24 +211,28 @@ def apply_result(
     session: dict[str, Any],
     result: dict[str, Any],
     total_words: int,
+    *,
+    catalog_keys: set[str] | None = None,
 ) -> dict[str, Any]:
     threshold = int(result.get("threshold") or load_settings(data_dir).get("threshold", 5))
     session_id = session["id"]
-    events = load_events(data_dir, exclude_session_id=session_id)
+    sessions = {stored["id"]: stored for stored in list_sessions(data_dir)}
+    events = load_events(data_dir, session_id, sessions=sessions)
     resets = load_resets(data_dir)
     familiar_words = load_familiar_words(data_dir)
-    before = derive(events, threshold, resets, familiar_words)
+    playback = {
+        "sessions": sessions.values(),
+        "heard_since": load_settings(data_dir).get("heard_history_since"),
+    }
+    before = derive(events, threshold, resets, familiar_words, **playback)
     applied_at = now_iso()
     event = {
         "session_id": session_id,
         "created_at": session.get("created_at") or applied_at,
         "checked_at": applied_at,
-        "items": [
-            {"word": item["word"], "verdict": item["verdict"]}
-            for item in result.get("items") or []
-        ],
+        "items": learning_items(session, result),
     }
-    after = derive(events + [event], threshold, resets, familiar_words)
+    after = derive(events + [event], threshold, resets, familiar_words, **playback)
     newly_mastered = []
     for key, state in after.states.items():
         if state.mastered:
@@ -218,8 +247,8 @@ def apply_result(
     result["applied_at"] = applied_at
     result["threshold"] = threshold
     result["newly_mastered"] = newly_mastered
-    result["book_counts_before"] = book_counts(before, total_words)
-    result["book_counts_after"] = book_counts(after, total_words)
+    result["book_counts_before"] = book_counts(before, total_words, catalog_keys=catalog_keys)
+    result["book_counts_after"] = book_counts(after, total_words, catalog_keys=catalog_keys)
     report_path = check_path(data_dir, session_id).with_suffix(".report.md")
     result["report_path"] = str(report_path)
     save_check(data_dir, result)

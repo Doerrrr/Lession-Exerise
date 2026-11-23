@@ -7,6 +7,7 @@ import tempfile
 import threading
 import unittest
 import urllib.request
+from datetime import date, timedelta
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
@@ -301,7 +302,7 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(len(state["wordbooks"]), 1)
         self.assertEqual(state["stats"]["total"], 10)  # 7 fixture + 3 custom
         custom_sources = [s for s in state["sources"] if s["book"] == "custom"]
-        self.assertEqual(len(custom_sources), 2)
+        self.assertEqual(len(custom_sources), 3)
         source_id = f"custom_new:{book['id']}"
         self.assertIn(source_id, [s["id"] for s in custom_sources])
 
@@ -339,25 +340,71 @@ class ApiTests(unittest.TestCase):
             "abandon": "放弃", "ability": "能力", "apple": "苹果",
             "banana": "香蕉", "car": "汽车", "dog": "狗", "zebra": "斑马",
         }
-        for index in range(5):
-            status, created = self.request("POST", "/api/sessions", {
-                "source": "new_all", "pool": 7, "count": 7, "seed": 1000 + index,
-            })
+        for index in range(6):
+            with patch("server.now_iso", return_value=f"{date.today()}T12:00:{index:02d}+08:00"):
+                status, created = self.request("POST", "/api/sessions", {
+                    "source": "new_all" if index == 0 else "review_all",
+                    "pool": 7, "count": 7, "seed": 1000 + index,
+                })
             self.assertEqual(status, 201)
             session_id = created["session"]["id"]
             self.request("POST", f"/api/sessions/{session_id}/heard", {"heard_count": 7})
             session = load_session(self.data, session_id)
             by_number = {str(w["n"]): answers[w["word"]] for w in session["words"]}
             self.request("POST", f"/api/sessions/{session_id}/answers", {"answers": by_number})
-            self.apply_manual(session, "correct")
+            self.apply_manual(session, "wrong" if index == 0 else "correct")
             status, state = self.request("GET", "/api/state")
-            if index == 3:
+            if index == 4:
                 self.assertEqual(state["stats"]["mastered"], 0)
         status, state = self.request("GET", "/api/state")
         self.assertEqual(state["stats"]["mastered"], 7)
         self.assertEqual(state["stats"]["new"], 0)
-        new_all = next(s for s in state["sources"] if s["id"] == "new_all")
-        self.assertEqual(new_all["count"], 0)
+        sources = {source["id"]: source for source in state["sources"]}
+        self.assertEqual(sources["new_all"]["count"], 0)
+        self.assertEqual(sources["review_all"]["count"], 0)
+        _, review = self.request("GET", "/api/books?book=review")
+        self.assertEqual(review["total"], 7)
+        self.assertTrue(all(word["review_on"] for word in review["items"]))
+
+        due_at = (date.today() + timedelta(days=2)).isoformat()
+        with patch("server.now_iso", return_value=f"{due_at}T12:00:00+08:00"):
+            _, scheduled = self.request("POST", "/api/sessions", {
+                "source": "review_all", "pool": 1, "count": 3, "seed": 321,
+            })
+        self.assertEqual(scheduled["session"]["review_count"], 3)
+        self.assertEqual(len(scheduled["session"]["words"]), 3)
+
+    def test_playback_moves_only_listened_words_to_review_before_grading(self):
+        _, created = self.request("POST", "/api/sessions", {
+            "source": "new_all", "count": 7, "seed": 123,
+        })
+        session = created["session"]
+        played = {word["word"] for word in session["words"] if word["n"] in {1, 3}}
+        # An interrupted or skipped word can be inside the legacy prefix.
+        self.request("POST", f'/api/sessions/{session["id"]}/heard', {
+            "heard_count": 4, "played_numbers": [1, 3],
+        })
+        _, review = self.request("GET", "/api/books?book=review")
+        self.assertEqual({word["word"] for word in review["items"]}, played)
+        self.assertTrue(all("review_on" not in word for word in review["items"]))
+        _, next_round = self.request("POST", "/api/sessions", {
+            "source": "new_all", "count": 7, "seed": 123,
+        })
+        fresh = {word["word"] for word in next_round["session"]["words"]}
+        self.assertEqual(fresh, {word["word"] for word in session["words"]} - played)
+        _, review_round = self.request("POST", "/api/sessions", {
+            "source": "review_all", "count": 7, "seed": 456,
+        })
+        self.assertEqual({word["word"] for word in review_round["session"]["words"]}, played)
+        # An older playback report should not shrink the saved set.
+        self.request("POST", f'/api/sessions/{session["id"]}/heard', {
+            "heard_count": 2, "played_numbers": [1],
+        })
+        _, detail = self.request("GET", f'/api/sessions/{session["id"]}')
+        self.assertEqual(detail["played_numbers"], [1, 3])
+        self.assertEqual(detail["heard_count"], 4)
+        _, export = self.request("GET", "/api/export/notebook?book=review")
+        self.assertIn("共 2 个词", export)
 
     def test_word_reset_and_full_reset(self):
         status, created = self.request("POST", "/api/sessions", {

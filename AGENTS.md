@@ -42,10 +42,10 @@ Invoke-RestMethod http://127.0.0.1:8765/api/health
 ## 规则与不变量
 
 - **不要提前泄露答案**：`data/sessions/<id>.json` 含答案键；用户还没听写/填写时，不要把释义发到对话里。
-- 新词本 = 所有未掌握词；错题本 = 未掌握且 `wrong_count > 0` 的词；连续答对阈值默认 5。
+- 新词本只收未听过且未掌握的词；复习本收已听过的非熟识词。错题本收未掌握且 `wrong_count > 0` 的词，默认连对 5 次掌握。
 - 默认连续答对 5 次后进入已掌握并生成复习日期。到期词优先入题，复习答错后用比正常少一次的连对次数恢复。
 - 熟识标记按账号保存在设置中，在已掌握页可取消。熟识词退出新抽题和错题重练。
-- 进度是从 `data/checks/*.json` 按场次创建时间派生出来的，**不要手写增量进度文件**。
+- 掌握进度由 `data/checks/*.json` 派生。已听词由场次的 `played_numbers` 派生，旧场次使用 `heard_count`，无需单独写入词本文件。
 - `data/resets.json` 记录单词重置时间；重置只影响此时间之前的检查记录。
 - 只有实际播放过的题才应计入（`heard_count`）；答题纸里多出来的题号会被提示并忽略。
 - 不要直接修改 `data/words.json`；需要换词库时运行 `tools/build_words.py`。
@@ -56,7 +56,7 @@ Invoke-RestMethod http://127.0.0.1:8765/api/health
 
 - 固定格式见 `docs/WORDBOOK_FORMAT.md`；JSON 是主格式，CSV 是导入便利格式。
 - 导入后保存在 `data/wordbooks/<id>.json`，属于个人数据；`.gitignore` 已排除，不要提交。
-- 每个词本生成两个来源：`custom_new:<id>`（未掌握）和 `custom_all:<id>`（含已掌握）。
+- 每个词本生成新词、复习和全部来源，分别为 `custom_new:<id>`、`custom_review:<id>` 和 `custom_all:<id>`。
 - 自定义词与内置词共用进度 / 错题本 / 已掌握；`data/books` 的 all 视图和全局错题本会包含自定义词。
 - 导入接口：`POST /api/wordbooks/import`；删除：`POST /api/wordbooks/delete`；模板：`GET /api/wordbooks/template?format=json|csv`。
 - 导入/删除后后端会 `reload_custom`；如果手工改文件，需要重启服务。

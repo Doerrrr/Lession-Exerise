@@ -33,6 +33,15 @@ def effective_heard(session: dict[str, Any]) -> int:
     return max(0, min(heard, count))
 
 
+def played_numbers(session: dict[str, Any]) -> set[int]:
+    limit = len(session.get("words") or [])
+    recorded = session.get("played_numbers")
+    if isinstance(recorded, list):
+        return {n for n in recorded if type(n) is int and 1 <= n <= limit}
+    # Older clients stored only the furthest played position.
+    return set(range(1, min(limit, int(session.get("heard_count") or 0)) + 1))
+
+
 def build_sheet(
     session: dict[str, Any],
     answers: dict[str, str] | None = None,

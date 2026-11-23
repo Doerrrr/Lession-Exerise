@@ -82,6 +82,9 @@ class WordRepository:
         if source_id.startswith("custom_new:"):
             mode = "new"
             book_id = source_id.split(":", 1)[1]
+        elif source_id.startswith("custom_review:"):
+            mode = "review"
+            book_id = source_id.split(":", 1)[1]
         elif source_id.startswith("custom_all:"):
             mode = "all"
             book_id = source_id.split(":", 1)[1]
@@ -90,12 +93,12 @@ class WordRepository:
         book = self.custom_by_id.get(book_id)
         if not book:
             return None
-        label = "新词本" if mode == "new" else "全部"
-        desc = (
-            "导入的自定义词本（未掌握）"
-            if mode == "new"
-            else "导入的自定义词本（含已掌握）"
-        )
+        label = {"new": "新词本", "review": "复习本", "all": "全部"}[mode]
+        desc = {
+            "new": "只抽还没听过的词",
+            "review": "已听待巩固词，到期后优先复习已掌握词",
+            "all": "导入的自定义词本（含已掌握）",
+        }[mode]
         return {
             "id": source_id,
             "name": f"自定义·{book.get('name', book_id)}·{label}",
@@ -177,32 +180,22 @@ class WordRepository:
         source = self.source_info(source_id)
         if source is None:
             raise ValueError(f"未知词库来源：{source_id}")
-        if source.get("book") == "custom":
-            book = self.custom_by_id.get(source.get("custom_id") or "")
-            if not book:
-                raise ValueError(f"未知自定义词本：{source_id}")
-            base = list(book.get("words") or [])
-            if progress is None:
-                return base
-            if source.get("mode") == "all":
-                return [word for word in base if not progress.is_familiar(word["word"])]
-            return [word for word in base if not progress.is_mastered(word["word"])]
-        if source_id == "wrong_all":
-            base = self.all_words()
-        else:
-            base = self.level_words(source["level"])
-        book_type = source["book"]
-        if book_type == "all":
-            return [word for word in base if progress is None or not progress.is_familiar(word["word"])]
-        out = []
-        for word in base:
-            state = progress.state(word["word"]) if progress is not None else None
-            if state is not None and state.mastered:
-                continue
-            if book_type == "wrong" and (state is None or state.wrong_count <= 0):
-                continue
-            out.append(word)
-        return out
+        base = self.level_words(source["level"])
+        book = source.get("mode") or source["book"]
+        if progress is None:
+            return [] if book in {"wrong", "review"} else base
+        if book == "all":
+            return [word for word in base if not progress.is_familiar(word["word"])]
+        return [
+            word for word in base
+            if progress.in_book(book, word["word"])
+            and (book != "review" or not progress.is_mastered(word["word"]))
+        ]
+
+    def source_due_reviews(self, source: dict[str, str], progress: Any, today: date) -> list[dict[str, Any]]:
+        if (source.get("mode") or source["book"]) not in {"review", "all"}:
+            return []
+        return self.due_reviews(source["level"], progress, today)
 
     def due_reviews(self, level: str, progress: Any, today: date) -> list[dict[str, Any]]:
         due = []
@@ -217,7 +210,7 @@ class WordRepository:
         today = date.today()
         sources = list(SOURCES)
         for book in self.custom_books:
-            for mode in ("new", "all"):
+            for mode in ("new", "review", "all"):
                 source = self.custom_source_info(f"custom_{mode}:{book['id']}")
                 if source:
                     sources.append(source)
@@ -225,22 +218,35 @@ class WordRepository:
         result = []
         for source in sources:
             level = source["level"]
-            if level not in reviews_by_level:
-                reviews_by_level[level] = {
-                    normalize_word_key(word["word"])
-                    for word in self.due_reviews(level, progress, today)
-                } if progress is not None else set()
-            reviews = reviews_by_level[level]
+            mode = source.get("mode") or source["book"]
+            reviews = set()
+            if mode in {"review", "all"} and progress is not None:
+                if level not in reviews_by_level:
+                    reviews_by_level[level] = {
+                        normalize_word_key(word["word"])
+                        for word in self.source_due_reviews(source, progress, today)
+                    }
+                reviews = reviews_by_level[level]
             normal = self.source_pool(source["id"], progress)
             regular_count = sum(normalize_word_key(word["word"]) not in reviews for word in normal)
-            result.append({**source, "count": regular_count + len(reviews), "review_due": len(reviews)})
+            review_source = (
+                f"custom_review:{source['custom_id']}" if source["book"] == "custom"
+                else f"review_{level}"
+            )
+            result.append({
+                **source, "count": regular_count + len(reviews), "review_due": len(reviews),
+                "review_source": review_source,
+            })
         return result
 
     def total_count(self) -> int:
         return len(self.words)
 
+    def catalog_keys(self) -> set[str]:
+        return self.by_word.keys() | self.custom_by_word.keys()
+
     def catalog_total_count(self) -> int:
-        return len(self.all_words())
+        return len(self.catalog_keys())
 
     def get(self, word: str) -> dict[str, Any] | None:
         key = normalize_word_key(word)

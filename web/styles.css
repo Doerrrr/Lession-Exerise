@@ -615,7 +615,7 @@ input[type="range"] { width: 100%; accent-color: var(--green); }
   justify-content: space-between;
   gap: 12px;
 }
-.tabs { display: flex; gap: 4px; padding: 4px; border-radius: 12px; background: #f0eadf; }
+.tabs { display: flex; flex-wrap: wrap; gap: 4px; padding: 4px; border-radius: 12px; background: #f0eadf; }
 .tabs button {
   border: 0;
   padding: 8px 16px;

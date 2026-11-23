@@ -12,6 +12,7 @@ from datetime import date, datetime, timedelta
 from typing import Any, Iterable
 
 from .config import normalize_word_key
+from .sheet import played_numbers
 
 REVIEW_INTERVALS = (2, 5, 10, 20, 40, 80)
 AFTER_LAPSE_INTERVALS = (1, 3, 7, 14, 30, 60)
@@ -66,6 +67,21 @@ def _parse_time(value: str | None) -> datetime | None:
 class Progress:
     threshold: int
     states: dict[str, WordState] = field(default_factory=dict)
+    heard_words: set[str] = field(default_factory=set)
+
+    def in_book(self, book: str, word: str) -> bool:
+        key = normalize_word_key(word)
+        state = self.states.get(key)
+        mastered = bool(state and state.mastered)
+        if book == "new":
+            return not mastered and key not in self.heard_words
+        if book == "review":
+            return key in self.heard_words and not self.is_familiar(word)
+        if book == "wrong":
+            return bool(state and state.wrong_count > 0 and not mastered)
+        if book == "mastered":
+            return mastered
+        return book == "all"
 
     @property
     def relearning_threshold(self) -> int:
@@ -123,6 +139,9 @@ def derive(
     threshold: int,
     resets: dict[str, str] | None = None,
     familiar_words: set[str] | None = None,
+    *,
+    sessions: Iterable[dict[str, Any]] = (),
+    heard_since: str | None = None,
 ) -> Progress:
     threshold = max(1, int(threshold))
     resets = resets or {}
@@ -134,6 +153,20 @@ def derive(
         key=lambda event: (str(event.get("created_at") or ""), str(event.get("session_id") or "")),
     )
     progress = Progress(threshold=threshold)
+    archive_time = _parse_time(heard_since)
+    for session in sessions:
+        created = _parse_time(session.get("created_at"))
+        if archive_time is not None and (created is None or created <= archive_time):
+            continue
+        played = played_numbers(session)
+        for n, word in enumerate(session.get("words") or [], 1):
+            if n not in played:
+                continue
+            key = normalize_word_key(word.get("word", ""))
+            reset = reset_times.get(key)
+            if key and (reset is None or (created is not None and created > reset)):
+                progress.heard_words.add(key)
+
     for event in ordered:
         created_at = str(event.get("created_at") or "")
         created_dt = _parse_time(created_at)
@@ -146,6 +179,7 @@ def derive(
             reset_dt = reset_times.get(key)
             if reset_dt is not None and created_dt is not None and created_dt <= reset_dt:
                 continue
+            progress.heard_words.add(key)
             state = progress.state_or_default(word)
             state.total_seen += 1
             state.last_seen = created_at or state.last_seen

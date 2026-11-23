@@ -39,6 +39,7 @@ const state = {
   words: [],
   index: 0,
   heardCount: 0,
+  playedNumbers: new Set(),
   sessionAnswers: {},
   sessionLocked: false,
   mode: 'auto',
@@ -75,6 +76,7 @@ let searchTimer = null;
 let bookLoadId = 0;
 let answerDraftTimer = null;
 let answerPersistChain = Promise.resolve();
+let heardPersistChain = Promise.resolve();
 
 function escapeHtml(value) {
   return String(value ?? '').replace(/[&<>"']/g, (ch) => ({
@@ -280,6 +282,7 @@ async function logout() {
 }
 
 async function loadState() {
+  await heardPersistChain;
   try {
     const data = await api('/api/state');
     state.version = data.version || state.version;
@@ -330,6 +333,7 @@ function renderSources() {
   const current = select.value || saved || state.settings.default_source || 'new_cet4';
   const groups = [
     ['new', '新词本'],
+    ['review', '复习本'],
     ['wrong', '错题本'],
     ['all', '全部词库'],
     ['custom', '自定义词本'],
@@ -369,7 +373,7 @@ function renderRecent() {
           <b>${escapeHtml(item.source_name || '—')}</b>
           <span class="tag ${status === 'checked' ? '' : 'warm'}">${STATUS_LABELS[status] || status}</span>
         </div>
-        <div class="meta">${fmtDate(item.created_at)} · 种子 ${escapeHtml(item.seed)} · 播放 ${item.heard_count || 0}/${item.count || 0} · 正确率 ${accuracy}</div>
+        <div class="meta">${fmtDate(item.created_at)} · 种子 ${escapeHtml(item.seed)} · 播放 ${item.played_count ?? item.heard_count ?? 0}/${item.count || 0} · 正确率 ${accuracy}</div>
         <div class="row">
           <button class="row-btn" type="button" data-open-session="${escapeHtml(item.id)}">查看</button>
           <button class="row-btn" type="button" data-replay-session="${escapeHtml(item.id)}">重听</button>
@@ -385,6 +389,8 @@ function updateSetup() {
   const source = state.sources.find((s) => s.id === sourceId);
   const desc = $('#source-desc');
   if (desc) desc.textContent = source ? source.desc : '—';
+  const review = $('#select-review');
+  if (review) review.classList.toggle('hidden', !source?.review_source || source.review_source === sourceId);
   if (!source) {
     const hint = $('#pool-hint');
     if (hint) hint.textContent = '请选择一个词库来源。';
@@ -408,7 +414,7 @@ function updateSetup() {
   const hint = $('#pool-hint');
   if (hint) {
     if (!sourceCount) {
-      hint.innerHTML = `<b>${escapeHtml(source.name)}</b> 目前没有可听的词。可以切换词库或到「已掌握」查看复习日期。`;
+      hint.innerHTML = `<b>${escapeHtml(source.name)}</b> 目前没有可听的词。可以切到复习本、切换词库或查看复习日期。`;
     } else {
       const warn = actual < count
         ? `<br><span class="warn">本轮可安排 ${fmtNumber(actual)} 个词。</span>`
@@ -830,6 +836,7 @@ async function startNewSession() {
   button.textContent = '准备中…';
   savePlaybackSettings();
   try {
+    await heardPersistChain;
     const data = await api('/api/sessions', { method: 'POST', body: config });
     const session = data.session;
     if (data.warnings && data.warnings.length) toast(data.warnings.join(' '));
@@ -1138,6 +1145,9 @@ function startSession(session) {
   state.words = session.words || [];
   state.index = 0;
   state.heardCount = Number(session.heard_count || 0);
+  state.playedNumbers = new Set(
+    session.played_numbers || state.words.slice(0, state.heardCount).map(word => word.n)
+  );
   const savedAnswers = session.answers && typeof session.answers === 'object'
     ? session.answers
     : readDraft(session.id);
@@ -1197,7 +1207,6 @@ async function playCurrent() {
   syncSessionAnswerInput();
   if (state.index + 1 > state.heardCount) {
     state.heardCount = state.index + 1;
-    persistHeard();
   }
   updateSessionUI();
   const repeats = state.repeat === 2 ? 2 : 1;
@@ -1209,6 +1218,10 @@ async function playCurrent() {
     if (token !== state.runToken) return;
     const result = await speakText(word.word);
     if (token !== state.runToken) return;
+    if (result.ok && !state.playedNumbers.has(word.n)) {
+      state.playedNumbers.add(word.n);
+      persistHeard();
+    }
     if (!result.ok) {
       if (!result.canceled) {
         toast(`语音播放失败：${result.error}。点「继续」重试，或换一个英文音色 / 换用 Edge。`, 'error');
@@ -1377,12 +1390,7 @@ async function finishSession(early) {
       Math.min(state.words.length, state.index + 1),
     );
   }
-  try {
-    await api(`/api/sessions/${id}/heard`, {
-      method: 'POST',
-      body: { heard_count: state.heardCount },
-    });
-  } catch (err) { /* the per-word updates already carry the count */ }
+  await persistHeard();
   await persistSessionAnswers({ silent: true });
   updateSessionUI();
   await openAnswers(id);
@@ -1391,11 +1399,11 @@ async function finishSession(early) {
 function persistHeard() {
   if (!state.session) return;
   const id = state.session.id;
-  const value = state.heardCount;
-  api(`/api/sessions/${id}/heard`, {
-    method: 'POST',
-    body: { heard_count: value },
-  }).catch(() => {});
+  const body = { heard_count: state.heardCount, played_numbers: [...state.playedNumbers] };
+  heardPersistChain = heardPersistChain.then(
+    () => api(`/api/sessions/${id}/heard`, { method: 'POST', body })
+  ).catch(() => {});
+  return heardPersistChain;
 }
 
 function stopPlayback() {
@@ -1913,6 +1921,8 @@ function renderResult(report) {
 /* ------------------------------------------------------------------ */
 async function loadBooks() {
   const loadId = ++bookLoadId;
+  await heardPersistChain;
+  if (loadId !== bookLoadId) return;
   const params = new URLSearchParams({
     book: state.books.book,
     level: state.books.level,
@@ -1946,7 +1956,8 @@ function renderBooks(data) {
   const sort = $('#book-sort');
   if (sort) sort.value = state.books.sort;
   const bookLabels = {
-    new: '未掌握的词，包含需要重新巩固的错题。',
+    new: '还没听过的词。',
+    review: '已听过的词。需要巩固的词随时可听，已掌握的词到期后再入题。',
     wrong: '答错且尚未掌握的词。',
     mastered: '查看下次复习日期，或取消熟识。',
   };
@@ -2125,7 +2136,7 @@ function renderHistory() {
         <td>${fmtDate(item.created_at)}</td>
         <td>${escapeHtml(item.source_name || '—')}</td>
         <td>${escapeHtml(item.seed)}</td>
-        <td>${item.heard_count || 0} / ${item.count || 0}</td>
+        <td>${item.played_count ?? item.heard_count ?? 0} / ${item.count || 0}</td>
         <td><span class="status ${escapeHtml(item.status)}">${STATUS_LABELS[item.status] || item.status}</span></td>
         <td><span class="accuracy ${accuracyClass}">${accuracy}</span></td>
         <td><div class="history-actions">${actions.join('')}</div></td>
@@ -2413,6 +2424,15 @@ function bindEvents() {
     if (reset) { resetWord(reset.dataset.resetWord); return; }
     const detail = event.target.closest('[data-word-detail]');
     if (detail) openWordDialog(detail.dataset.wordDetail);
+  });
+  $('#select-review').addEventListener('click', () => {
+    const select = $('#source');
+    const source = state.sources.find(item => item.id === select.value);
+    if (source?.review_source) {
+      select.value = source.review_source;
+      updateSetup();
+      savePlaybackSettings();
+    }
   });
   $('#start-wrongbook').addEventListener('click', startWrongbook);
   $('#export-book').addEventListener('click', () => {

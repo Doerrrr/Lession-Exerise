@@ -88,7 +88,7 @@ from dictation.config import (  # noqa: E402
     random_seed,
 )
 from dictation.sampling import frequency_key, sample_words, take_pool  # noqa: E402
-from dictation.sheet import build_sheet, effective_heard  # noqa: E402
+from dictation.sheet import build_sheet, effective_heard, played_numbers  # noqa: E402
 from dictation.store import (  # noqa: E402
     archive_learning,
     ensure_dirs,
@@ -152,7 +152,8 @@ class App:
 
     def counts(self, progress=None) -> dict[str, Any]:
         progress = progress or self.progress()
-        return book_counts(progress, self.words.catalog_total_count())
+        keys = self.words.catalog_keys()
+        return book_counts(progress, len(keys), catalog_keys=keys)
 
     def public_session(self, session: dict[str, Any]) -> dict[str, Any]:
         data = {
@@ -167,6 +168,7 @@ class App:
             "heard_count": session.get("heard_count") or 0,
             "review_count": session.get("review_count") or 0,
             "effective_heard": effective_heard(session),
+            "played_numbers": sorted(played_numbers(session)),
             "pool_requested": session.get("pool_requested"),
             "pool_available": session.get("pool_available"),
             "pool_size": session.get("pool_size"),
@@ -233,7 +235,7 @@ class App:
 
         progress = self.progress()
         created_at = now_iso()
-        due = self.words.due_reviews(source["level"], progress, date.fromisoformat(created_at[:10]))
+        due = self.words.source_due_reviews(source, progress, date.fromisoformat(created_at[:10]))
         review_words = due[:count_requested]
         due_keys = {normalize_word_key(word["word"]) for word in due}
         pool_all = [
@@ -244,7 +246,7 @@ class App:
         regular_count = min(count_requested - len(review_words), len(candidate))
         actual_count = len(review_words) + regular_count
         if not actual_count:
-            raise ApiError(409, "当前来源没有可听的词。可以切换词库或到「已掌握」查看复习计划。")
+            raise ApiError(409, "当前来源没有可听的词。可以切换词库、复习本，或查看下次复习日期。")
         if seed == 0:
             seed = random_seed()
         regular_words = sample_words(candidate, regular_count, seed, order=order) if regular_count else []
@@ -306,16 +308,25 @@ class App:
         return detail
 
     def update_heard(self, session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
-        session = load_session(self.data_dir, session_id)
-        if not session:
-            raise ApiError(404, "找不到这个场次")
         try:
             heard = int(payload.get("heard_count") or 0)
         except (TypeError, ValueError):
             raise ApiError(400, "heard_count 必须是数字")
-        heard = max(0, min(heard, int(session.get("count") or 0)))
-        session["heard_count"] = max(int(session.get("heard_count") or 0), heard)
+        recorded = payload.get("played_numbers")
+        if "played_numbers" in payload and (
+            not isinstance(recorded, list) or any(type(n) is not int for n in recorded)
+        ):
+            raise ApiError(400, "played_numbers 必须是整数数组")
         with self.lock:
+            session = load_session(self.data_dir, session_id)
+            if not session:
+                raise ApiError(404, "找不到这个场次")
+            count = len(session.get("words") or [])
+            if recorded is not None:
+                session["played_numbers"] = sorted(
+                    played_numbers(session) | {n for n in recorded if 1 <= n <= count}
+                )
+            session["heard_count"] = max(int(session.get("heard_count") or 0), min(heard, count))
             save_session(self.data_dir, session)
         self._mirror("mirror_session", session)
         return {"heard_count": session["heard_count"], "effective_heard": effective_heard(session)}
@@ -500,7 +511,8 @@ class App:
         except ai.AiError as exc:
             raise ApiError(502, str(exc))
         with self.lock:
-            applied = apply_result(self.data_dir, session, result, self.words.catalog_total_count())
+            keys = self.words.catalog_keys()
+            applied = apply_result(self.data_dir, session, result, len(keys), catalog_keys=keys)
         self._mirror("mirror_check", applied)
         self._mirror("mirror_session", session)
         self._mirror("mirror_answers", session_id, answers)
@@ -573,22 +585,15 @@ class App:
         except ValueError:
             raise ApiError(400, "分页参数格式不正确")
         page_size = max(10, min(200, page_size))
-        if book not in {"new", "wrong", "mastered", "all"}:
-            raise ApiError(400, "book 只能是 new / wrong / mastered / all")
+        if book not in {"new", "review", "wrong", "mastered", "all"}:
+            raise ApiError(400, "book 只能是 new / review / wrong / mastered / all")
         if level not in self.words.catalog_levels():
             raise ApiError(400, "level 参数不正确")
         progress = self.progress()
         base = self.words.catalog_words(level)
         filtered = []
         for word in base:
-            state = progress.state(word["word"])
-            mastered = bool(state and state.mastered)
-            wrong_count = state.wrong_count if state else 0
-            if book == "new" and mastered:
-                continue
-            if book == "wrong" and (mastered or wrong_count <= 0):
-                continue
-            if book == "mastered" and not mastered:
+            if not progress.in_book(book, word["word"]):
                 continue
             if q and q not in word["word"].lower() and q not in word["translation"].lower():
                 continue
@@ -624,24 +629,17 @@ class App:
     def export_notebook(self, query: dict[str, list[str]]) -> tuple[str, str]:
         book = (query.get("book") or ["wrong"])[0]
         level = (query.get("level") or ["all"])[0]
-        if book not in {"new", "wrong", "mastered", "all"}:
+        if book not in {"new", "review", "wrong", "mastered", "all"}:
             raise ApiError(400, "book 参数不正确")
         if level not in self.words.catalog_levels():
             raise ApiError(400, "level 参数不正确")
         progress = self.progress()
         rows = []
         for word in self.words.catalog_words(level):
-            state = progress.state(word["word"])
-            mastered = bool(state and state.mastered)
-            wrong = state.wrong_count if state else 0
-            if book == "new" and mastered:
-                continue
-            if book == "wrong" and (mastered or wrong <= 0):
-                continue
-            if book == "mastered" and not mastered:
-                continue
-            rows.append((word, state))
-        title = {"new": "新词本", "wrong": "错题本", "mastered": "已掌握", "all": "全部词"}[book]
+            if progress.in_book(book, word["word"]):
+                rows.append((word, progress.state(word["word"])))
+        title = {"new": "新词本", "review": "复习本", "wrong": "错题本",
+                 "mastered": "已掌握", "all": "全部词"}[book]
         listening = level in self.words.listening_words
         if listening:
             rows.sort(key=lambda pair: frequency_key(pair[0]))
@@ -667,6 +665,7 @@ class App:
         if scope == "all":
             with self.lock:
                 archived = archive_learning(self.data_dir)
+                save_settings(self.data_dir, {"heard_history_since": now_iso()})
             self._mirror("sync_all")
             return {"ok": True, "archived": str(archived) if archived else None}
         if scope == "word":
