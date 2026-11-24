@@ -235,21 +235,23 @@ class App:
 
         progress = self.progress()
         created_at = now_iso()
-        due = self.words.source_due_reviews(source, progress, date.fromisoformat(created_at[:10]))
+        pool_all, due, using_review = self.words.practice_pools(
+            source["level"], source.get("mode") or source["book"], progress,
+            date.fromisoformat(created_at[:10]),
+        )
         review_words = due[:count_requested]
-        due_keys = {normalize_word_key(word["word"]) for word in due}
-        pool_all = [
-            word for word in self.words.source_pool(source_id, progress)
-            if normalize_word_key(word["word"]) not in due_keys
-        ]
-        candidate = take_pool(pool_all, pool_requested)
+        if using_review:
+            candidate = pool_all[:pool_requested] if pool_requested else pool_all
+        else:
+            candidate = take_pool(pool_all, pool_requested)
         regular_count = min(count_requested - len(review_words), len(candidate))
         actual_count = len(review_words) + regular_count
         if not actual_count:
             raise ApiError(409, "当前来源没有可听的词。可以切换词库、复习本，或查看下次复习日期。")
         if seed == 0:
             seed = random_seed()
-        regular_words = sample_words(candidate, regular_count, seed, order=order) if regular_count else []
+        drawing_pool = candidate[:regular_count] if using_review else candidate
+        regular_words = sample_words(drawing_pool, regular_count, seed, order=order) if regular_count else []
         selected = [dict(word, n=n) for n, word in enumerate(review_words + regular_words, 1)]
         settings = self.settings()
         session = {
@@ -257,7 +259,7 @@ class App:
             "created_at": created_at,
             "app_version": __version__,
             "source": source_id,
-            "source_name": source["name"],
+            "source_name": source["name"] + (" · 循环复习" if using_review else ""),
             "level": source["level"],
             "book": source["book"],
             "seed": seed,
@@ -590,11 +592,9 @@ class App:
         if level not in self.words.catalog_levels():
             raise ApiError(400, "level 参数不正确")
         progress = self.progress()
-        base = self.words.catalog_words(level)
+        base, using_review = self.words.notebook_words(level, book, progress, date.today())
         filtered = []
         for word in base:
-            if not progress.in_book(book, word["word"]):
-                continue
             if q and q not in word["word"].lower() and q not in word["translation"].lower():
                 continue
             filtered.append(word)
@@ -612,6 +612,7 @@ class App:
         return {
             "book": book,
             "level": level,
+            "using_review": using_review,
             "sort": sort,
             "q": q,
             "total": total,
@@ -634,12 +635,12 @@ class App:
         if level not in self.words.catalog_levels():
             raise ApiError(400, "level 参数不正确")
         progress = self.progress()
-        rows = []
-        for word in self.words.catalog_words(level):
-            if progress.in_book(book, word["word"]):
-                rows.append((word, progress.state(word["word"])))
+        words, using_review = self.words.notebook_words(level, book, progress, date.today())
+        rows = [(word, progress.state(word["word"])) for word in words]
         title = {"new": "新词本", "review": "复习本", "wrong": "错题本",
                  "mastered": "已掌握", "all": "全部词"}[book]
+        if using_review:
+            title += " · 循环复习"
         listening = level in self.words.listening_words
         if listening:
             rows.sort(key=lambda pair: frequency_key(pair[0]))

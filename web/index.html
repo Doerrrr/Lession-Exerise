@@ -50,11 +50,11 @@
       <div class="hero-copy">
         <p class="eyebrow">听 · 写 · 查 · 记</p>
         <h1>把单词听进耳朵，<br><em>把意思写出来。</em></h1>
-        <p class="lede">设置词库和数量，机器按词频抽词朗读；你只管写。连续答对 5 次的词会自动离开新词本，答错的词会留在错题本里继续出现。</p>
+        <p class="lede">设置词库和数量，机器按词频抽词朗读；你只管写。先听新词，判对后进入复习本；同一词本的新词听完后自动循环复习。</p>
       </div>
       <div class="hero-card">
         <div class="hero-numbers">
-          <div><b id="hero-new">—</b><span>新词本</span></div>
+          <div><b id="hero-new">—</b><span>未听词</span></div>
           <div><b id="hero-mastered">—</b><span>已掌握</span></div>
           <div><b id="hero-total">—</b><span>词库总量</span></div>
         </div>
@@ -149,8 +149,8 @@
       <aside class="side-stack">
         <div class="paper-card rule-card">
           <div class="card-head"><h2>新词本规则</h2></div>
-          <p>听过的词移入「复习本」。连续答对 <b id="rule-threshold">5</b> 次后进入「已掌握」，到期优先复习。</p>
-          <p>复习答对会延长间隔；答错回到新词本，连对 <b id="rule-relearning-threshold">4</b> 次恢复掌握。</p>
+          <p>先听没听过的词。答对的词进「复习本」，新词听完后自动循环复习。</p>
+          <p>连续答对 <b id="rule-threshold">5</b> 次后进入「已掌握」，到期再听。复习答错回错题本，连对 <b id="rule-relearning-threshold">4</b> 次恢复掌握。</p>
           <p>标记「熟识」的词会退出抽题，可在「已掌握」里取消。</p>
           <button class="link-btn" data-nav="books" type="button">打开词本 →</button>
         </div>
@@ -300,7 +300,7 @@
     <div class="settings-grid">
       <div class="paper-card">
         <div class="card-head"><h2>掌握阈值</h2></div>
-        <p class="hint">连续答对多少次后，单词移出新词本（同时移出错题本）。默认 5。</p>
+        <p class="hint">连续答对多少次后进入已掌握，之后到期再练。默认 5。</p>
         <div class="inline-form"><input id="threshold-input" type="number" min="1" max="20" value="5"><button id="save-threshold" class="primary" type="button">保存</button></div>
         <p class="hint">改变阈值会重新计算所有历史记录。</p>
       </div>

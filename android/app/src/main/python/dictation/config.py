@@ -21,19 +21,19 @@ DEFAULT_SETTINGS: dict[str, Any] = {
 # The order here is the order shown in the UI.
 SOURCES: list[dict[str, str]] = [
     {"id": "new_cet4", "name": "四级·新词本", "level": "cet4", "book": "new",
-     "desc": "只抽还没听过的词"},
+     "desc": "先抽未听词，听完后循环复习"},
     {"id": "new_cet6", "name": "六级·新词本", "level": "cet6", "book": "new",
-     "desc": "只抽还没听过的词"},
+     "desc": "先抽未听词，听完后循环复习"},
     {"id": "new_cet6_new", "name": "六级新增·新词本", "level": "cet6_new", "book": "new",
-     "desc": "只抽还没听过的词"},
+     "desc": "先抽未听词，听完后循环复习"},
     {"id": "new_ielts", "name": "雅思·新词本", "level": "ielts", "book": "new",
-     "desc": "只抽还没听过的词"},
+     "desc": "先抽未听词，听完后循环复习"},
     {"id": "new_cet4_listening", "name": "四级听力·新词本", "level": "cet4_listening", "book": "new",
-     "desc": "只抽还没听过的词"},
+     "desc": "先抽未听词，听完后循环复习"},
     {"id": "new_cet6_listening", "name": "六级听力·新词本", "level": "cet6_listening", "book": "new",
-     "desc": "只抽还没听过的词"},
+     "desc": "先抽未听词，听完后循环复习"},
     {"id": "new_all", "name": "全部·新词本", "level": "all", "book": "new",
-     "desc": "只抽还没听过的词"},
+     "desc": "先抽未听词，听完后循环复习"},
     {"id": "wrong_all", "name": "错题本", "level": "all", "book": "wrong",
      "desc": "答错过、且还没掌握的词"},
     {"id": "wrong_ielts", "name": "雅思·错题本", "level": "ielts", "book": "wrong",
@@ -65,7 +65,7 @@ LEVEL_NAMES = {
 
 SOURCES.extend(
     {"id": f"review_{level}", "name": f"{label}·复习本", "level": level, "book": "review",
-     "desc": "已听待巩固词，到期后优先复习已掌握词"}
+     "desc": "答对过并仍在巩固的词，已掌握词到期再练"}
     for level, label in LEVEL_NAMES.items()
 )
 SOURCE_BY_ID: dict[str, dict[str, str]] = {source["id"]: source for source in SOURCES}

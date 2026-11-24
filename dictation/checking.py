@@ -95,7 +95,7 @@ def book_counts(
 ) -> dict[str, int]:
     mastered = {key for key, state in progress.states.items() if state.mastered}
     wrong = {key for key, state in progress.states.items() if state.wrong_count and not state.mastered}
-    heard = progress.heard_words
+    heard = set(progress.heard_words)
     if catalog_keys is not None:
         mastered = mastered & catalog_keys
         wrong = wrong & catalog_keys

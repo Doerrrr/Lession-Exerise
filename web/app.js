@@ -414,7 +414,9 @@ function updateSetup() {
   const hint = $('#pool-hint');
   if (hint) {
     if (!sourceCount) {
-      hint.innerHTML = `<b>${escapeHtml(source.name)}</b> 目前没有可听的词。可以切到复习本、切换词库或查看复习日期。`;
+      hint.innerHTML = source.using_review
+        ? '这个词本的新词已经听完，暂时没有可复习的词。可以检查待判卷记录，或练习错题。'
+        : `<b>${escapeHtml(source.name)}</b> 目前没有可听的词。可以切换词库或查看复习日期。`;
     } else {
       const warn = actual < count
         ? `<br><span class="warn">本轮可安排 ${fmtNumber(actual)} 个词。</span>`
@@ -422,8 +424,12 @@ function updateSetup() {
       const reviewHint = reviewDue
         ? ` · 到期 ${fmtNumber(reviewDue)} 个，本轮优先复习 <b>${fmtNumber(reviews)}</b> 个`
         : '';
+      const plan = source.using_review
+        ? '新词已听完，正在循环复习。' +
+          (sampled ? `优先安排最久没练的 <b>${fmtNumber(sampled)}</b> 个词。` : '')
+        : `本轮按种子抽 <b>${fmtNumber(sampled)}</b> 个。`;
       hint.innerHTML = `当前 <b>${escapeHtml(source.name)}</b> 有 <b>${fmtNumber(sourceCount)}</b> 个可用词${reviewHint}。` +
-        `本轮按种子抽 <b>${fmtNumber(sampled)}</b> 个。${warn}`;
+        `${plan}${warn}`;
     }
   }
   const start = $('#start-btn');
@@ -1899,7 +1905,7 @@ function renderResult(report) {
       <div class="result-stat"><b>${accuracy}%</b><span>正确率</span></div>
     </div>
     ${newly.length ? `<div class="newly-mastered">本轮新掌握 ${newly.length} 个：${newly.map(escapeHtml).join('、')}</div>` : '<p class="hint">本轮没有新掌握的词。</p>'}
-    <p class="book-delta">新词本 ${fmtNumber(before.new)} → ${fmtNumber(after.new)} · 错题本 ${fmtNumber(before.wrong)} → ${fmtNumber(after.wrong)} · 已掌握 ${fmtNumber(before.mastered)} → ${fmtNumber(after.mastered)}</p>
+    <p class="book-delta">未听词 ${fmtNumber(before.new)} → ${fmtNumber(after.new)} · 错题本 ${fmtNumber(before.wrong)} → ${fmtNumber(after.wrong)} · 已掌握 ${fmtNumber(before.mastered)} → ${fmtNumber(after.mastered)}</p>
     <div class="table-wrap result-table-wrap">
       <table class="result-table">
         <thead><tr><th>#</th><th>单词</th><th>你的答案</th><th>结果</th><th>参考释义</th></tr></thead>
@@ -1956,8 +1962,8 @@ function renderBooks(data) {
   const sort = $('#book-sort');
   if (sort) sort.value = state.books.sort;
   const bookLabels = {
-    new: '还没听过的词。',
-    review: '已听过的词。需要巩固的词随时可听，已掌握的词到期后再入题。',
+    new: data.using_review ? '新词已听完，正在循环复习。' : '还没听过的词。',
+    review: '本词最近判对后可在这里巩固。已掌握的词到期后再入题。',
     wrong: '答错且尚未掌握的词。',
     mastered: '查看下次复习日期，或取消熟识。',
   };

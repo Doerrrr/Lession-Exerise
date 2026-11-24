@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any, Iterable
 
 from .config import SOURCES, SOURCE_BY_ID, normalize_word_key
+from .sampling import frequency_key
 from .store import read_json
 from .wordbooks import load_books, summarize_book
 
@@ -95,8 +96,8 @@ class WordRepository:
             return None
         label = {"new": "新词本", "review": "复习本", "all": "全部"}[mode]
         desc = {
-            "new": "只抽还没听过的词",
-            "review": "已听待巩固词，到期后优先复习已掌握词",
+            "new": "先抽未听词，听完后循环复习",
+            "review": "答对过并仍在巩固的词，已掌握词到期再练",
             "all": "导入的自定义词本（含已掌握）",
         }[mode]
         return {
@@ -180,8 +181,10 @@ class WordRepository:
         source = self.source_info(source_id)
         if source is None:
             raise ValueError(f"未知词库来源：{source_id}")
-        base = self.level_words(source["level"])
-        book = source.get("mode") or source["book"]
+        return self._book_pool(source["level"], source.get("mode") or source["book"], progress)
+
+    def _book_pool(self, level: str, book: str, progress: Any | None) -> list[dict[str, Any]]:
+        base = self.level_words(level)
         if progress is None:
             return [] if book in {"wrong", "review"} else base
         if book == "all":
@@ -192,10 +195,31 @@ class WordRepository:
             and (book != "review" or not progress.is_mastered(word["word"]))
         ]
 
-    def source_due_reviews(self, source: dict[str, str], progress: Any, today: date) -> list[dict[str, Any]]:
-        if (source.get("mode") or source["book"]) not in {"review", "all"}:
-            return []
-        return self.due_reviews(source["level"], progress, today)
+    def practice_pools(
+        self, level: str, book: str, progress: Any | None, today: date,
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], bool]:
+        regular = self._book_pool(level, book, progress)
+        using_review = book == "new" and not regular and progress is not None
+        if using_review:
+            book = "review"
+            regular = self._book_pool(level, book, progress)
+            regular.sort(key=lambda word: (
+                progress.heard_words.get(normalize_word_key(word["word"]), (float("-inf"), "")),
+                frequency_key(word),
+            ))
+        due = self.due_reviews(level, progress, today) if book in {"review", "all"} and progress is not None else []
+        if due and book == "all":
+            due_keys = {normalize_word_key(word["word"]) for word in due}
+            regular = [word for word in regular if normalize_word_key(word["word"]) not in due_keys]
+        return regular, due, using_review
+
+    def notebook_words(
+        self, level: str, book: str, progress: Any, today: date,
+    ) -> tuple[list[dict[str, Any]], bool]:
+        if book == "new":
+            regular, due, using_review = self.practice_pools(level, book, progress, today)
+            return due + regular, using_review
+        return [word for word in self.catalog_words(level) if progress.in_book(book, word["word"])], False
 
     def due_reviews(self, level: str, progress: Any, today: date) -> list[dict[str, Any]]:
         due = []
@@ -214,28 +238,18 @@ class WordRepository:
                 source = self.custom_source_info(f"custom_{mode}:{book['id']}")
                 if source:
                     sources.append(source)
-        reviews_by_level: dict[str, set[str]] = {}
         result = []
         for source in sources:
             level = source["level"]
-            mode = source.get("mode") or source["book"]
-            reviews = set()
-            if mode in {"review", "all"} and progress is not None:
-                if level not in reviews_by_level:
-                    reviews_by_level[level] = {
-                        normalize_word_key(word["word"])
-                        for word in self.source_due_reviews(source, progress, today)
-                    }
-                reviews = reviews_by_level[level]
-            normal = self.source_pool(source["id"], progress)
-            regular_count = sum(normalize_word_key(word["word"]) not in reviews for word in normal)
+            book = source.get("mode") or source["book"]
+            regular, due, using_review = self.practice_pools(level, book, progress, today)
             review_source = (
                 f"custom_review:{source['custom_id']}" if source["book"] == "custom"
                 else f"review_{level}"
             )
             result.append({
-                **source, "count": regular_count + len(reviews), "review_due": len(reviews),
-                "review_source": review_source,
+                **source, "count": len(regular) + len(due), "review_due": len(due),
+                "review_source": review_source, "using_review": using_review,
             })
         return result
 

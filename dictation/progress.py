@@ -67,7 +67,13 @@ def _parse_time(value: str | None) -> datetime | None:
 class Progress:
     threshold: int
     states: dict[str, WordState] = field(default_factory=dict)
-    heard_words: set[str] = field(default_factory=set)
+    heard_words: dict[str, tuple[float, str]] = field(default_factory=dict)
+
+    def record_heard(self, key: str, at: datetime | None, session_id: str) -> None:
+        position = (at.timestamp() if at is not None else float("-inf"), session_id)
+        previous = self.heard_words.get(key)
+        if previous is None or position > previous:
+            self.heard_words[key] = position
 
     def in_book(self, book: str, word: str) -> bool:
         key = normalize_word_key(word)
@@ -76,7 +82,7 @@ class Progress:
         if book == "new":
             return not mastered and key not in self.heard_words
         if book == "review":
-            return key in self.heard_words and not self.is_familiar(word)
+            return bool(state and not state.familiar and (state.mastered or state.last_result == "correct"))
         if book == "wrong":
             return bool(state and state.wrong_count > 0 and not mastered)
         if book == "mastered":
@@ -165,7 +171,7 @@ def derive(
             key = normalize_word_key(word.get("word", ""))
             reset = reset_times.get(key)
             if key and (reset is None or (created is not None and created > reset)):
-                progress.heard_words.add(key)
+                progress.record_heard(key, created, str(session.get("id") or ""))
 
     for event in ordered:
         created_at = str(event.get("created_at") or "")
@@ -179,7 +185,7 @@ def derive(
             reset_dt = reset_times.get(key)
             if reset_dt is not None and created_dt is not None and created_dt <= reset_dt:
                 continue
-            progress.heard_words.add(key)
+            progress.record_heard(key, created_dt, str(event.get("session_id") or ""))
             state = progress.state_or_default(word)
             state.total_seen += 1
             state.last_seen = created_at or state.last_seen
