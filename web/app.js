@@ -43,7 +43,6 @@ const state = {
   sessionAnswers: {},
   sessionLocked: false,
   mode: 'auto',
-  order: 'random',
   interval: 6,
   repeat: 1,
   rate: 1,
@@ -59,7 +58,7 @@ const state = {
   view: 'setup',
   busy: false,
   books: {
-    book: 'new',
+    book: 'all',
     level: 'all',
     sort: 'frq',
     q: '',
@@ -103,10 +102,6 @@ function truncate(text, max = 90) {
 
 function meaningText(text) {
   return String(text ?? '').replace(/\n/g, '；').replace(/\s+/g, ' ').trim();
-}
-
-function randomSeed() {
-  return String(Math.floor(100000 + Math.random() * 900000));
 }
 
 function toast(message, type = '') {
@@ -198,7 +193,6 @@ document.addEventListener('DOMContentLoaded', init);
 async function init() {
   bindEvents();
   restorePlaybackSettings();
-  setSeed(randomSeed());
   loadVoices();
   setTimeout(loadVoices, 900);
   await loadAuth();
@@ -292,9 +286,9 @@ async function loadState() {
     state.settings = data.settings || {};
     state.recent = data.recent_sessions || [];
     state.pending = data.pending || [];
-    state.ai = data.ai || state.ai;
     state.mysql = data.mysql || state.mysql;
     state.wordbooks = data.wordbooks || [];
+    state.ai = data.ai || state.ai;
     if (data.settings && data.settings.threshold) state.settings.threshold = data.settings.threshold;
     renderStats();
     renderSources();
@@ -330,17 +324,17 @@ function renderSources() {
   const select = $('#source');
   if (!select) return;
   const saved = loadPlayback().source;
-  const current = select.value || saved || state.settings.default_source || 'new_cet4';
+  const preferred = select.value || saved || state.settings.default_source || 'new_cet4';
+  const current = preferred.replace(/^all_/, 'new_').replace(/^custom_all:/, 'custom_new:');
   const groups = [
-    ['new', '新词本'],
+    ['new', '词库'],
     ['review', '复习本'],
     ['wrong', '错题本'],
-    ['all', '全部词库'],
     ['custom', '自定义词本'],
   ];
   select.innerHTML = '';
   for (const [book, label] of groups) {
-    const items = state.sources.filter((s) => s.book === book);
+    const items = state.sources.filter((source) => source.book === book && source.mode !== 'all');
     if (!items.length) continue;
     const group = document.createElement('optgroup');
     group.label = label;
@@ -373,7 +367,7 @@ function renderRecent() {
           <b>${escapeHtml(item.source_name || '—')}</b>
           <span class="tag ${status === 'checked' ? '' : 'warm'}">${STATUS_LABELS[status] || status}</span>
         </div>
-        <div class="meta">${fmtDate(item.created_at)} · 种子 ${escapeHtml(item.seed)} · 播放 ${item.played_count ?? item.heard_count ?? 0}/${item.count || 0} · 正确率 ${accuracy}</div>
+        <div class="meta">${fmtDate(item.created_at)} · 播放 ${item.played_count ?? item.heard_count ?? 0}/${item.count || 0} · 正确率 ${accuracy}</div>
         <div class="row">
           <button class="row-btn" type="button" data-open-session="${escapeHtml(item.id)}">查看</button>
           <button class="row-btn" type="button" data-replay-session="${escapeHtml(item.id)}">重听</button>
@@ -390,7 +384,10 @@ function updateSetup() {
   const desc = $('#source-desc');
   if (desc) desc.textContent = source ? source.desc : '—';
   const review = $('#select-review');
-  if (review) review.classList.toggle('hidden', !source?.review_source || source.review_source === sourceId);
+  if (review) {
+    const hasReview = state.sources.some((item) => item.id === source?.review_source);
+    review.classList.toggle('hidden', !hasReview || source.review_source === sourceId);
+  }
   if (!source) {
     const hint = $('#pool-hint');
     if (hint) hint.textContent = '请选择一个词库来源。';
@@ -414,9 +411,7 @@ function updateSetup() {
   const hint = $('#pool-hint');
   if (hint) {
     if (!sourceCount) {
-      hint.innerHTML = source.using_review
-        ? '这个词本的新词已经听完，暂时没有可复习的词。可以检查待判卷记录，或练习错题。'
-        : `<b>${escapeHtml(source.name)}</b> 目前没有可听的词。可以切换词库或查看复习日期。`;
+      hint.textContent = '当前没有可听的词。';
     } else {
       const warn = actual < count
         ? `<br><span class="warn">本轮可安排 ${fmtNumber(actual)} 个词。</span>`
@@ -424,12 +419,8 @@ function updateSetup() {
       const reviewHint = reviewDue
         ? ` · 到期 ${fmtNumber(reviewDue)} 个，本轮优先复习 <b>${fmtNumber(reviews)}</b> 个`
         : '';
-      const plan = source.using_review
-        ? '新词已听完，正在循环复习。' +
-          (sampled ? `优先安排最久没练的 <b>${fmtNumber(sampled)}</b> 个词。` : '')
-        : `本轮按种子抽 <b>${fmtNumber(sampled)}</b> 个。`;
-      hint.innerHTML = `当前 <b>${escapeHtml(source.name)}</b> 有 <b>${fmtNumber(sourceCount)}</b> 个可用词${reviewHint}。` +
-        `${plan}${warn}`;
+      const pass = source.practice_pass ? `第 ${fmtNumber(source.practice_pass)} 遍 · ` : '';
+      hint.innerHTML = `${pass}剩余 <b>${fmtNumber(sourceCount)}</b> 个词${reviewHint}，本轮听 <b>${fmtNumber(actual)}</b> 个。${warn}`;
     }
   }
   const start = $('#start-btn');
@@ -708,7 +699,6 @@ function loadPlayback() {
 function savePlaybackSettings() {
   const payload = {
     mode: state.mode,
-    order: state.order,
     interval: state.interval,
     repeat: state.repeat,
     rate: state.rate,
@@ -723,7 +713,6 @@ function savePlaybackSettings() {
 function restorePlaybackSettings() {
   const saved = loadPlayback();
   setMode(saved.mode === 'manual' ? 'manual' : 'auto');
-  setOrder(saved.order === 'frequency' ? 'frequency' : 'random');
   if (saved.interval) {
     state.interval = Math.max(1, Math.min(30, Number(saved.interval) || 6));
     $('#interval').value = String(state.interval);
@@ -755,15 +744,6 @@ function setMode(mode) {
   if (intervalField) intervalField.classList.toggle('hidden', state.mode !== 'auto');
 }
 
-function setOrder(order) {
-  state.order = order === 'frequency' ? 'frequency' : 'random';
-  $$('#order-seg button').forEach((btn) => {
-    btn.classList.toggle('active', btn.dataset.order === state.order);
-  });
-  const hint = $('#order-hint');
-  if (hint) hint.textContent = state.order === 'frequency' ? '从高频到低频' : '按种子打乱顺序';
-}
-
 function updateIntervalLabel() {
   const value = Math.max(1, Math.min(30, Number($('#interval').value) || 6));
   state.interval = value;
@@ -778,16 +758,10 @@ function updateRateLabel() {
   if (label) label.textContent = value.toFixed(2).replace(/0$/, '');
 }
 
-function setSeed(value) {
-  const input = $('#seed');
-  if (input) input.value = String(value || '');
-}
-
 function readSetup() {
   const source = $('#source').value;
   const pool = parseInt($('#pool').value || '0', 10);
   const count = parseInt($('#count').value || '0', 10);
-  const seedText = ($('#seed').value || '').trim();
   if (!source) {
     toast('请选择词库来源', 'error');
     return null;
@@ -800,18 +774,6 @@ function readSetup() {
     toast('听写数量需在 1–500 之间', 'error');
     return null;
   }
-  let seed = 0;
-  if (seedText) {
-    if (!/^\d+$/.test(seedText)) {
-      toast('种子只能是数字，留空则自动生成', 'error');
-      return null;
-    }
-    seed = parseInt(seedText, 10);
-    if (seed < 1 || seed > 999999999) {
-      toast('种子需在 1–999999999 之间', 'error');
-      return null;
-    }
-  }
   state.interval = Math.max(1, Math.min(30, parseInt($('#interval').value || '6', 10) || 6));
   state.repeat = Number($('#repeat').value) === 2 ? 2 : 1;
   state.rate = Math.max(0.6, Math.min(1.2, Number($('#rate').value) || 1));
@@ -820,14 +782,12 @@ function readSetup() {
     source,
     pool,
     count,
-    seed,
     mode: state.mode,
     interval: state.interval,
     repeat: state.repeat,
     rate: state.rate,
     showWord: state.showWord,
     voiceURI: state.voiceURI,
-    order: state.order,
   };
 }
 
@@ -846,7 +806,6 @@ async function startNewSession() {
     const data = await api('/api/sessions', { method: 'POST', body: config });
     const session = data.session;
     if (data.warnings && data.warnings.length) toast(data.warnings.join(' '));
-    setSeed(randomSeed());
     await loadState();
     startSession(session);
   } catch (err) {
@@ -1165,8 +1124,8 @@ function startSession(session) {
   state.currentSessionId = session.id;
   localStorage.setItem('dictation.lastSession', session.id);
   const reviewText = session.review_count ? ` · 到期复习 ${session.review_count} 题` : '';
-  $('#session-source').textContent = (session.source_name || '—') + reviewText;
-  $('#session-seed').textContent = session.seed ?? '—';
+  const pass = session.practice_pass ? ` · 第 ${fmtNumber(session.practice_pass)} 遍` : '';
+  $('#session-source').textContent = (session.source_name || '—') + pass + reviewText;
   $('#session-total').textContent = String(state.words.length);
   showView('session');
   syncSessionAnswerInput();
@@ -1584,13 +1543,13 @@ async function openAnswers(id) {
 function renderAnswers(detail) {
   const form = $('#answers-form');
   const result = $('#result-panel');
-  const heard = Number(detail.effective_heard || (detail.words || []).length || 0);
+  const heard = Number(detail.effective_heard ?? (detail.words || []).length);
   const total = Number(detail.count || (detail.words || []).length || 0);
   const title = $('#answers-title');
   if (title) title.textContent = `答题纸 · ${detail.source_name || ''}`;
   const subtitle = $('#answers-subtitle');
   if (subtitle) {
-    subtitle.textContent = `场次 ${detail.id} · 种子 ${detail.seed} · 本轮播放 ${heard} / ${total} 个`;
+    subtitle.textContent = `场次 ${detail.id} · 本轮播放 ${heard} / ${total} 个`;
   }
   const command = $('#check-command');
   if (command) command.textContent = `检查 ${detail.id}`;
@@ -1879,7 +1838,7 @@ function renderResult(report) {
     ? (check.model_called === false
       ? '本轮未调用模型'
       : `DeepSeek · ${escapeHtml(check.model || 'deepseek-chat')}`)
-    : '历史判卷记录';
+    : (check.engine === 'self_check' ? '本地核对' : '历史判卷记录');
   const learnedLine = learnedCount ? `（复用 ${learnedCount} 题）` : '';
   const localLine = localCount ? ` · 本地判对 ${localCount} 题${learnedLine}` : '';
   const usage = check.usage || {};
@@ -1893,7 +1852,7 @@ function renderResult(report) {
     <div class="card-head">
       <div>
         <h2>检查结果</h2>
-        <p class="hint">${escapeHtml(session.id)} · ${escapeHtml(session.source_name || '')} · 种子 ${escapeHtml(session.seed)} · ${fmtDate(check.applied_at)}</p>
+        <p class="hint">${escapeHtml(session.id)} · ${escapeHtml(session.source_name || '')} · ${fmtDate(check.applied_at)}</p>
       </div>
       <span class="tag">已检查</span>
     </div>
@@ -1962,7 +1921,6 @@ function renderBooks(data) {
   const sort = $('#book-sort');
   if (sort) sort.value = state.books.sort;
   const bookLabels = {
-    new: data.using_review ? '新词已听完，正在循环复习。' : '还没听过的词。',
     review: '本词最近判对后可在这里巩固。已掌握的词到期后再入题。',
     wrong: '答错且尚未掌握的词。',
     mastered: '查看下次复习日期，或取消熟识。',
@@ -2033,7 +1991,7 @@ function openWordDialog(word) {
     <div class="dialog-meaning">${escapeHtml(item.translation || '')}</div>
     <div class="dialog-meta">
       连续答对 ${item.streak || 0} 次 · 答错 ${item.wrong_count || 0} 次 · 总出现 ${item.total_seen || 0} 次<br>
-      最后出现：${item.last_seen ? fmtDate(item.last_seen) : '—'} · ${escapeHtml(reviewStatus(item) || (item.wrong_count ? '错题本' : '新词本'))}
+      最后出现：${item.last_seen ? fmtDate(item.last_seen) : '—'} · ${escapeHtml(reviewStatus(item) || (item.wrong_count ? '错题本' : '词库'))}
     </div>`;
   if (typeof dialog.showModal === 'function') dialog.showModal();
 }
@@ -2076,7 +2034,7 @@ async function changeFamiliar(button) {
 
 async function resetWord(word) {
   if (!word) return;
-  if (!window.confirm(`把「${word}」重新放回新词本？\n它会从零开始累计连续答对次数。`)) return;
+  if (!window.confirm(`把「${word}」重新加入词库听写？\n它会从零开始累计连续答对次数。`)) return;
   try {
     await api('/api/reset', { method: 'POST', body: { scope: 'word', word } });
     toast(`已重置：${word}`);
@@ -2121,7 +2079,7 @@ function renderHistory() {
   const body = $('#history-body');
   if (!body) return;
   if (!state.history.length) {
-    body.innerHTML = '<tr><td colspan="7" class="empty-row">还没有听写记录。</td></tr>';
+    body.innerHTML = '<tr><td colspan="6" class="empty-row">还没有听写记录。</td></tr>';
     return;
   }
   body.innerHTML = state.history.map((item) => {
@@ -2141,7 +2099,6 @@ function renderHistory() {
       <tr>
         <td>${fmtDate(item.created_at)}</td>
         <td>${escapeHtml(item.source_name || '—')}</td>
-        <td>${escapeHtml(item.seed)}</td>
         <td>${item.played_count ?? item.heard_count ?? 0} / ${item.count || 0}</td>
         <td><span class="status ${escapeHtml(item.status)}">${STATUS_LABELS[item.status] || item.status}</span></td>
         <td><span class="accuracy ${accuracyClass}">${accuracy}</span></td>
@@ -2222,7 +2179,6 @@ function bindEvents() {
     navigate(nav.dataset.nav);
   });
 
-  $('#reroll').addEventListener('click', () => setSeed(randomSeed()));
   $('#source').addEventListener('change', () => {
     savePlaybackSettings();
     updateSetup();
@@ -2233,12 +2189,6 @@ function bindEvents() {
     const button = event.target.closest('button[data-mode]');
     if (!button) return;
     setMode(button.dataset.mode);
-    savePlaybackSettings();
-  });
-  $('#order-seg').addEventListener('click', (event) => {
-    const button = event.target.closest('button[data-order]');
-    if (!button) return;
-    setOrder(button.dataset.order);
     savePlaybackSettings();
   });
   $('#interval').addEventListener('input', () => {

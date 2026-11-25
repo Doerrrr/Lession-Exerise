@@ -94,15 +94,15 @@ class WordRepository:
         book = self.custom_by_id.get(book_id)
         if not book:
             return None
-        label = {"new": "新词本", "review": "复习本", "all": "全部"}[mode]
+        suffix = {"new": "", "review": "·复习本", "all": "·全部"}[mode]
         desc = {
-            "new": "先抽未听词，听完后循环复习",
+            "new": "每遍练完未掌握的词，自动开始下一遍",
             "review": "答对过并仍在巩固的词，已掌握词到期再练",
             "all": "导入的自定义词本（含已掌握）",
         }[mode]
         return {
             "id": source_id,
-            "name": f"自定义·{book.get('name', book_id)}·{label}",
+            "name": f"自定义·{book.get('name', book_id)}{suffix}",
             "level": f"custom:{book_id}",
             "book": "custom",
             "desc": desc,
@@ -197,29 +197,32 @@ class WordRepository:
 
     def practice_pools(
         self, level: str, book: str, progress: Any | None, today: date,
-    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], bool]:
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], int | None]:
         regular = self._book_pool(level, book, progress)
-        using_review = book == "new" and not regular and progress is not None
-        if using_review:
-            book = "review"
-            regular = self._book_pool(level, book, progress)
-            regular.sort(key=lambda word: (
-                progress.heard_words.get(normalize_word_key(word["word"]), (float("-inf"), "")),
-                frequency_key(word),
-            ))
+        pass_number = None
+        if book in {"new", "review"}:
+            source = f"{book}_{level}"
+            if level.startswith("custom:"):
+                source = f"custom_{book}:{level.split(':', 1)[1]}"
+            pass_number, played = progress.practice_passes.get(source, (1, set())) if progress else (1, set())
+            remaining = [word for word in regular if normalize_word_key(word["word"]) not in played]
+            if remaining:
+                regular = remaining
+            elif regular:
+                pass_number += 1
         due = self.due_reviews(level, progress, today) if book in {"review", "all"} and progress is not None else []
         if due and book == "all":
             due_keys = {normalize_word_key(word["word"]) for word in due}
             regular = [word for word in regular if normalize_word_key(word["word"]) not in due_keys]
-        return regular, due, using_review
+        return regular, due, pass_number
 
     def notebook_words(
         self, level: str, book: str, progress: Any, today: date,
-    ) -> tuple[list[dict[str, Any]], bool]:
+    ) -> tuple[list[dict[str, Any]], int | None]:
         if book == "new":
-            regular, due, using_review = self.practice_pools(level, book, progress, today)
-            return due + regular, using_review
-        return [word for word in self.catalog_words(level) if progress.in_book(book, word["word"])], False
+            regular, due, pass_number = self.practice_pools(level, book, progress, today)
+            return due + regular, pass_number
+        return [word for word in self.catalog_words(level) if progress.in_book(book, word["word"])], None
 
     def due_reviews(self, level: str, progress: Any, today: date) -> list[dict[str, Any]]:
         due = []
@@ -242,14 +245,14 @@ class WordRepository:
         for source in sources:
             level = source["level"]
             book = source.get("mode") or source["book"]
-            regular, due, using_review = self.practice_pools(level, book, progress, today)
+            regular, due, pass_number = self.practice_pools(level, book, progress, today)
             review_source = (
                 f"custom_review:{source['custom_id']}" if source["book"] == "custom"
                 else f"review_{level}"
             )
             result.append({
                 **source, "count": len(regular) + len(due), "review_due": len(due),
-                "review_source": review_source, "using_review": using_review,
+                "review_source": review_source, "practice_pass": pass_number,
             })
         return result
 

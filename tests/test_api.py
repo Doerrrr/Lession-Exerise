@@ -414,46 +414,42 @@ class ApiTests(unittest.TestCase):
         _, export = self.request("GET", "/api/export/notebook?book=review")
         self.assertIn("共 1 个词", export)
 
-    def test_exhausted_level_rotates_only_confirmed_correct_words(self):
-        today = date.today()
-        with patch("server.now_iso", return_value=f"{today}T08:00:00+08:00"):
-            _, created = self.request("POST", "/api/sessions", {
-                "source": "new_all", "count": 7, "seed": 789,
-            })
-        initial = created["session"]
-        self.request("POST", f'/api/sessions/{initial["id"]}/heard', {
+    def test_exhausted_wordbook_starts_next_pass_with_every_unmastered_word(self):
+        self.request("PUT", "/api/settings", {"threshold": 1})
+        with patch("server.now_iso", return_value=f"{date.today()}T08:00:00+08:00"):
+            _, created = self.request("POST", "/api/sessions", {"source": "new_all", "count": 7})
+        first = created["session"]
+        self.assertEqual(first["practice_pass"], 1)
+        first_path = f'/api/sessions/{first["id"]}'
+        self.request("POST", f"{first_path}/heard", {
             "heard_count": 7, "played_numbers": list(range(1, 8)),
         })
-        self.apply_manual(load_session(self.data, initial["id"]),
-                          {str(n): "correct" if n <= 4 else "wrong" for n in range(1, 8)})
-        correct_words = {word["word"] for word in initial["words"][:4]}
+        self.apply_manual(load_session(self.data, first["id"]),
+                          {str(n): "correct" if n == 1 else "wrong" if n == 2 else "blank"
+                           for n in range(1, 8)})
+        expected = [word["word"] for word in first["words"][1:]]
         _, state = self.request("GET", "/api/state")
-        new = next(source for source in state["sources"] if source["id"] == "new_all")
-        self.assertTrue(new["using_review"])
-        self.assertEqual(new["count"], 4)
+        regular = next(source for source in state["sources"] if source["id"] == "new_all")
+        self.assertEqual(regular["practice_pass"], 2)
+        self.assertEqual(regular["count"], 6)
         _, notebook = self.request("GET", "/api/books?book=new")
-        self.assertTrue(notebook["using_review"])
-        self.assertEqual({word["word"] for word in notebook["items"]}, correct_words)
-        with patch("server.now_iso", return_value=f"{today}T09:00:00+08:00"):
-            _, created = self.request("POST", "/api/sessions", {
-                "source": "new_all", "count": 2, "seed": 789,
-            })
-        first = created["session"]
-        self.assertIn("循环复习", first["source_name"])
-        self.request("POST", f'/api/sessions/{first["id"]}/heard', {
-            "heard_count": 2, "played_numbers": [1, 2],
-        })
-        with patch("server.now_iso", return_value=f"{today}T10:00:00+08:00"):
-            _, created = self.request("POST", "/api/sessions", {
-                "source": "new_all", "count": 2, "seed": 789,
-            })
-        second = created["session"]
-        first_words = {word["word"] for word in first["words"]}
-        second_words = {word["word"] for word in second["words"]}
-        self.assertEqual(second_words, correct_words - first_words)
-        self.apply_manual(load_session(self.data, second["id"]), "wrong")
+        self.assertEqual({word["word"] for word in notebook["items"]}, set(expected))
         _, review = self.request("GET", "/api/books?book=review")
-        self.assertEqual({word["word"] for word in review["items"]}, first_words)
+        self.assertEqual({word["word"] for word in review["items"]}, {first["words"][0]["word"]})
+
+        played = []
+        for count in (4, 4):
+            _, created = self.request("POST", "/api/sessions", {"source": "new_all", "count": count})
+            session = created["session"]
+            self.assertEqual(session["practice_pass"], 2)
+            played.extend(word["word"] for word in session["words"])
+            self.request("POST", f'/api/sessions/{session["id"]}/heard', {
+                "heard_count": session["count"], "played_numbers": list(range(1, session["count"] + 1)),
+            })
+        self.assertEqual(played, expected)
+        _, created = self.request("POST", "/api/sessions", {"source": "new_all", "count": 7})
+        self.assertEqual(created["session"]["practice_pass"], 3)
+        self.assertEqual([word["word"] for word in created["session"]["words"]], expected)
 
     def test_word_reset_and_full_reset(self):
         status, created = self.request("POST", "/api/sessions", {

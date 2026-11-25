@@ -95,7 +95,7 @@ def book_counts(
 ) -> dict[str, int]:
     mastered = {key for key, state in progress.states.items() if state.mastered}
     wrong = {key for key, state in progress.states.items() if state.wrong_count and not state.mastered}
-    heard = set(progress.heard_words)
+    heard = progress.heard_words
     if catalog_keys is not None:
         mastered = mastered & catalog_keys
         wrong = wrong & catalog_keys
@@ -271,9 +271,10 @@ def report_markdown(session: dict[str, Any], result: dict[str, Any]) -> str:
         f"# 听写检查报告 · {session.get('id', '')}",
         "",
         f"- 词库：{session.get('source_name', '')}",
-        f"- 种子：{session.get('seed', '')}",
         f"- 检查时间：{result.get('applied_at', '')}",
     ]
+    if result.get("engine") == "self_check":
+        lines.append("- 判卷：本地核对")
     if result.get("engine") == "deepseek":
         if result.get("model_called") is False:
             lines.append("- 判卷：本地")
@@ -314,7 +315,7 @@ def report_markdown(session: dict[str, Any], result: dict[str, Any]) -> str:
     before = result.get("book_counts_before") or {}
     after = result.get("book_counts_after") or {}
     lines.append(
-        f"- 新词本：{before.get('new', '?')} → {after.get('new', '?')}"
+        f"- 未听词：{before.get('new', '?')} → {after.get('new', '?')}"
     )
     lines.append(
         f"- 错题本：{before.get('wrong', '?')} → {after.get('wrong', '?')}"

@@ -167,6 +167,7 @@ class App:
             "count": session.get("count"),
             "heard_count": session.get("heard_count") or 0,
             "review_count": session.get("review_count") or 0,
+            "practice_pass": session.get("practice_pass"),
             "effective_heard": effective_heard(session),
             "played_numbers": sorted(played_numbers(session)),
             "pool_requested": session.get("pool_requested"),
@@ -213,12 +214,12 @@ class App:
         try:
             pool_requested = int(payload.get("pool") or 0)
             count_requested = int(payload.get("count") or 50)
-            seed = int(payload.get("seed") or 0)
+            seed = int(payload.get("seed") or 0) if "seed" in payload else None
             interval = int(payload.get("interval") or 6)
             repeat = int(payload.get("repeat") or 1)
         except (TypeError, ValueError):
             raise ApiError(400, "数字参数格式不正确")
-        order = str(payload.get("order") or "random")
+        order = str(payload.get("order") or ("frequency" if seed is None else "random"))
         mode = str(payload.get("mode") or "auto")
         if order not in {"random", "frequency", "alpha"}:
             raise ApiError(400, "order 只能是 random / frequency / alpha")
@@ -228,30 +229,31 @@ class App:
             raise ApiError(400, "听写数量需在 1–500 之间")
         if not 0 <= pool_requested <= 100000:
             raise ApiError(400, "候选池数量需在 0–100000 之间（0 表示全部）")
-        if seed < 0 or seed > 999_999_999:
+        if seed is not None and not 0 <= seed <= 999_999_999:
             raise ApiError(400, "种子需在 1–999999999 之间")
         interval = max(1, min(30, interval))
         repeat = 2 if repeat == 2 else 1
 
         progress = self.progress()
         created_at = now_iso()
-        pool_all, due, using_review = self.words.practice_pools(
+        pool_all, due, pass_number = self.words.practice_pools(
             source["level"], source.get("mode") or source["book"], progress,
             date.fromisoformat(created_at[:10]),
         )
         review_words = due[:count_requested]
-        if using_review:
-            candidate = pool_all[:pool_requested] if pool_requested else pool_all
-        else:
-            candidate = take_pool(pool_all, pool_requested)
+        candidate = take_pool(pool_all, pool_requested)
         regular_count = min(count_requested - len(review_words), len(candidate))
         actual_count = len(review_words) + regular_count
         if not actual_count:
             raise ApiError(409, "当前来源没有可听的词。可以切换词库、复习本，或查看下次复习日期。")
         if seed == 0:
             seed = random_seed()
-        drawing_pool = candidate[:regular_count] if using_review else candidate
-        regular_words = sample_words(drawing_pool, regular_count, seed, order=order) if regular_count else []
+        if seed is None:
+            regular_words = candidate[:regular_count]
+            if order == "alpha":
+                regular_words.sort(key=lambda word: word["word"].lower())
+        else:
+            regular_words = sample_words(candidate, regular_count, seed, order=order) if regular_count else []
         selected = [dict(word, n=n) for n, word in enumerate(review_words + regular_words, 1)]
         settings = self.settings()
         session = {
@@ -259,7 +261,8 @@ class App:
             "created_at": created_at,
             "app_version": __version__,
             "source": source_id,
-            "source_name": source["name"] + (" · 循环复习" if using_review else ""),
+            "source_name": source["name"],
+            "practice_pass": pass_number,
             "level": source["level"],
             "book": source["book"],
             "seed": seed,
@@ -440,7 +443,6 @@ class App:
             "source_name": source_name,
             "level": "retry",
             "book": "wrong",
-            "seed": random_seed(),
             "order": "original",
             "mode": mode,
             "interval": interval,
@@ -592,7 +594,7 @@ class App:
         if level not in self.words.catalog_levels():
             raise ApiError(400, "level 参数不正确")
         progress = self.progress()
-        base, using_review = self.words.notebook_words(level, book, progress, date.today())
+        base, pass_number = self.words.notebook_words(level, book, progress, date.today())
         filtered = []
         for word in base:
             if q and q not in word["word"].lower() and q not in word["translation"].lower():
@@ -612,7 +614,7 @@ class App:
         return {
             "book": book,
             "level": level,
-            "using_review": using_review,
+            "practice_pass": pass_number,
             "sort": sort,
             "q": q,
             "total": total,
@@ -635,12 +637,12 @@ class App:
         if level not in self.words.catalog_levels():
             raise ApiError(400, "level 参数不正确")
         progress = self.progress()
-        words, using_review = self.words.notebook_words(level, book, progress, date.today())
+        words, pass_number = self.words.notebook_words(level, book, progress, date.today())
         rows = [(word, progress.state(word["word"])) for word in words]
-        title = {"new": "新词本", "review": "复习本", "wrong": "错题本",
+        title = {"new": "词库", "review": "复习本", "wrong": "错题本",
                  "mastered": "已掌握", "all": "全部词"}[book]
-        if using_review:
-            title += " · 循环复习"
+        if pass_number is not None:
+            title += f" · 第 {pass_number} 遍"
         listening = level in self.words.listening_words
         if listening:
             rows.sort(key=lambda pair: frequency_key(pair[0]))

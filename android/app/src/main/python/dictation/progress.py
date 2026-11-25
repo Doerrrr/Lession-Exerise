@@ -67,20 +67,25 @@ def _parse_time(value: str | None) -> datetime | None:
 class Progress:
     threshold: int
     states: dict[str, WordState] = field(default_factory=dict)
-    heard_words: dict[str, tuple[float, str]] = field(default_factory=dict)
+    heard_words: set[str] = field(default_factory=set)
+    practice_passes: dict[str, tuple[int, set[str]]] = field(default_factory=dict)
 
-    def record_heard(self, key: str, at: datetime | None, session_id: str) -> None:
-        position = (at.timestamp() if at is not None else float("-inf"), session_id)
-        previous = self.heard_words.get(key)
-        if previous is None or position > previous:
-            self.heard_words[key] = position
+    def record_playback(self, source: str, pass_number: int, word_keys: set[str]) -> None:
+        self.heard_words.update(word_keys)
+        if not word_keys or not source.startswith(("new_", "review_", "custom_new:", "custom_review:")):
+            return
+        active_pass, played = self.practice_passes.get(source, (0, set()))
+        if pass_number > active_pass:
+            self.practice_passes[source] = (pass_number, set(word_keys))
+        elif pass_number == active_pass:
+            played.update(word_keys)
 
     def in_book(self, book: str, word: str) -> bool:
         key = normalize_word_key(word)
         state = self.states.get(key)
         mastered = bool(state and state.mastered)
         if book == "new":
-            return not mastered and key not in self.heard_words
+            return not mastered
         if book == "review":
             return bool(state and not state.familiar and (state.mastered or state.last_result == "correct"))
         if book == "wrong":
@@ -165,13 +170,20 @@ def derive(
         if archive_time is not None and (created is None or created <= archive_time):
             continue
         played = played_numbers(session)
+        word_keys = set()
         for n, word in enumerate(session.get("words") or [], 1):
             if n not in played:
                 continue
             key = normalize_word_key(word.get("word", ""))
             reset = reset_times.get(key)
             if key and (reset is None or (created is not None and created > reset)):
-                progress.record_heard(key, created, str(session.get("id") or ""))
+                word_keys.add(key)
+        pass_number = session.get("practice_pass")
+        progress.record_playback(
+            str(session.get("source") or ""),
+            pass_number if type(pass_number) is int and pass_number > 0 else 1,
+            word_keys,
+        )
 
     for event in ordered:
         created_at = str(event.get("created_at") or "")
@@ -185,7 +197,7 @@ def derive(
             reset_dt = reset_times.get(key)
             if reset_dt is not None and created_dt is not None and created_dt <= reset_dt:
                 continue
-            progress.record_heard(key, created_dt, str(event.get("session_id") or ""))
+            progress.heard_words.add(key)
             state = progress.state_or_default(word)
             state.total_seen += 1
             state.last_seen = created_at or state.last_seen

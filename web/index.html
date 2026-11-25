@@ -50,7 +50,7 @@
       <div class="hero-copy">
         <p class="eyebrow">听 · 写 · 查 · 记</p>
         <h1>把单词听进耳朵，<br><em>把意思写出来。</em></h1>
-        <p class="lede">设置词库和数量，机器按词频抽词朗读；你只管写。先听新词，判对后进入复习本；同一词本的新词听完后自动循环复习。</p>
+        <p class="lede">选一本词库，按词频听完尚未掌握的词，再自动开始下一遍。答对的词可以在复习本里单独练。</p>
       </div>
       <div class="hero-card">
         <div class="hero-numbers">
@@ -76,19 +76,12 @@
             <small id="source-desc">—</small>
           </label>
           <label class="field">词频前
-            <input id="pool" type="number" min="0" max="100000" value="100" inputmode="numeric">
+            <input id="pool" type="number" min="0" max="100000" value="0" inputmode="numeric">
             <small>0 = 全部</small>
           </label>
           <label class="field">本轮听
             <input id="count" type="number" min="1" max="500" value="50" inputmode="numeric">
             <small>最多 500</small>
-          </label>
-          <label class="field">种子
-            <span class="seed-row">
-              <input id="seed" type="text" inputmode="numeric" maxlength="9" placeholder="自动生成">
-              <button id="reroll" class="mini" type="button">换一个</button>
-            </span>
-            <small>同种子可复现（词池不变时）</small>
           </label>
         </div>
 
@@ -98,15 +91,6 @@
             <button type="button" data-mode="auto" class="active">自动连读</button>
             <button type="button" data-mode="manual">读完就停</button>
           </div>
-        </div>
-
-        <div class="order-row">
-          <span class="field-label">播放顺序</span>
-          <div class="segmented compact" id="order-seg">
-            <button type="button" data-order="random" class="active">随机</button>
-            <button type="button" data-order="frequency">按词频</button>
-          </div>
-          <span class="hint" id="order-hint">按种子打乱顺序</span>
         </div>
 
         <div class="field-grid playback-grid">
@@ -148,8 +132,8 @@
 
       <aside class="side-stack">
         <div class="paper-card rule-card">
-          <div class="card-head"><h2>新词本规则</h2></div>
-          <p>先听没听过的词。答对的词进「复习本」，新词听完后自动循环复习。</p>
+          <div class="card-head"><h2>听写与复习</h2></div>
+          <p>每遍听完尚未掌握的词，下一遍继续用同一本词库。答对的词进入「复习本」。</p>
           <p>连续答对 <b id="rule-threshold">5</b> 次后进入「已掌握」，到期再听。复习答错回错题本，连对 <b id="rule-relearning-threshold">4</b> 次恢复掌握。</p>
           <p>标记「熟识」的词会退出抽题，可在「已掌握」里取消。</p>
           <button class="link-btn" data-nav="books" type="button">打开词本 →</button>
@@ -169,8 +153,6 @@
       <div class="session-meta">
         <button id="leave-session" class="ghost mini" type="button">← 退出</button>
         <span id="session-source">—</span>
-        <span class="dot-sep"></span>
-        <span>种子 <b id="session-seed">—</b></span>
       </div>
       <div class="listen-card">
         <div class="listen-kicker">第 <b id="session-n">1</b> / <span id="session-total">50</span> 个</div>
@@ -222,7 +204,7 @@
           <button id="copy-command" class="ghost" type="button">复制检查指令</button>
           <button id="replay-session" class="ghost" type="button">重听本轮</button>
         </div>
-        <p class="hint">AI 判卷需要先在「设置」里配置 DeepSeek API Key；所有判卷都通过 API，不再使用本地判卷。答题纸可以保存/导出作为备份。</p>
+        <p class="hint">系统先匹配参考释义和已确认的答案，再用 AI 判断其余题。</p>
         <p class="hint">当前检查指令：<b id="check-command">检查 …</b></p>
       </div>
 
@@ -233,7 +215,7 @@
   <!-- ============================ 词本 ============================ -->
   <section id="view-books" class="view">
     <div class="page-head">
-      <div><p class="eyebrow">词本</p><h1>新词本 · 复习本 · 错题本 · 已掌握</h1></div>
+      <div><p class="eyebrow">词本</p><h1>词库 · 复习本 · 错题本 · 已掌握</h1></div>
       <div class="page-actions">
         <button id="start-wrongbook" class="primary" type="button">用错题本开始</button>
         <button id="export-book" class="ghost" type="button">导出</button>
@@ -242,11 +224,10 @@
     <div class="paper-card books-card">
       <div class="book-toolbar">
         <div class="tabs" id="book-tabs">
-          <button data-book="new" class="active" type="button">新词本</button>
+          <button data-book="all" class="active" type="button">词库</button>
           <button data-book="review" type="button">复习本</button>
           <button data-book="wrong" type="button">错题本</button>
           <button data-book="mastered" type="button">已掌握</button>
-          <button data-book="all" type="button">全部</button>
         </div>
         <div class="book-filters">
           <input id="book-search" type="search" placeholder="搜索单词或释义">
@@ -287,7 +268,7 @@
     <div class="paper-card">
       <div class="table-wrap">
         <table class="history-table">
-          <thead><tr><th>时间</th><th>词库</th><th>种子</th><th>播放</th><th>状态</th><th>正确率</th><th></th></tr></thead>
+          <thead><tr><th>时间</th><th>词库</th><th>播放</th><th>状态</th><th>正确率</th><th></th></tr></thead>
           <tbody id="history-body"></tbody>
         </table>
       </div>

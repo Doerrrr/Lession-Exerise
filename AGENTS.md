@@ -11,7 +11,7 @@
 ## 项目结构
 
 - `server.py` — 本地 HTTP 服务，默认 `127.0.0.1:8765`
-- `dictation/` — 词库、种子抽样、答题纸、进度派生、AI 判卷
+- `dictation/` — 词库、听写轮次、答题纸、进度派生、AI 判卷
 - `tools/build_words.py` — 从 ECDICT 构建 `data/words.json`
 - `web/` — 原生 HTML/CSS/JS 前端
 - `data/` — 全部用户数据；`data/checks/` 是学习进度的唯一事实来源
@@ -37,17 +37,16 @@ Invoke-RestMethod http://127.0.0.1:8765/api/health
 2. 听写结束后，用户在答题页填写答案，点「AI 判卷」。
 3. 应用处理可本地判分的题，其余调用 DeepSeek/兼容 API；检查记录写入 `data/checks/<id>.json`，进度由它派生。
 4. 结果页可以每词发音、重听本轮、重听本轮错题。
-5. 需要模型判分时，API Key 缺失、网络失败或返回不完整会提示检查设置或重试。
 
 ## 规则与不变量
 
 - **不要提前泄露答案**：`data/sessions/<id>.json` 含答案键；用户还没听写/填写时，不要把释义发到对话里。
-- 新词本优先收未听过且未掌握的词；该词库的新词耗尽后改为循环复习。复习本收已答对、未标熟识的词。错题本收未掌握且 `wrong_count > 0` 的词，默认连对 5 次掌握。
+- 每遍听完同一本词库里尚未掌握的词，下一次自动开新一遍。复习本单独收录答对后仍在巩固的词及到期的已掌握词。错题本收未掌握且 `wrong_count > 0` 的词，默认连对 5 次掌握。
 - 默认连续答对 5 次后进入已掌握并生成复习日期。到期词优先入题，复习答错后用比正常少一次的连对次数恢复。
 - 熟识标记按账号保存在设置中，在已掌握页可取消。熟识词退出新抽题和错题重练。
-- 掌握进度由 `data/checks/*.json` 派生。已听词由场次的 `played_numbers` 派生，旧场次使用 `heard_count`，无需单独写入词本文件。
+- 掌握进度由 `data/checks/*.json` 派生。各来源按场次的 `practice_pass` 和 `played_numbers` 派生听写进度。旧场次没有遍次时视为第一遍，没有播放清单时读取 `heard_count`。
 - `data/resets.json` 记录单词重置时间；重置只影响此时间之前的检查记录。
-- 只有实际播放过的题才应计入（`heard_count`）；答题纸里多出来的题号会被提示并忽略。
+- 一遍只记录实际播放过的词。核对按当前场次和已播放进度处理。
 - 不要直接修改 `data/words.json`；需要换词库时运行 `tools/build_words.py`。
 - 不要删除用户 `data/sessions/`、`data/checks/`、`data/wordbooks/`；「清空学习记录」应通过应用/API 归档。
 - 真实音色 / 语音问题交给用户试听；不要声称你听过音频。无英文语音时引导用 Edge 或安装 Windows 英文语音。
@@ -56,7 +55,7 @@ Invoke-RestMethod http://127.0.0.1:8765/api/health
 
 - 固定格式见 `docs/WORDBOOK_FORMAT.md`；JSON 是主格式，CSV 是导入便利格式。
 - 导入后保存在 `data/wordbooks/<id>.json`，属于个人数据；`.gitignore` 已排除，不要提交。
-- 每个词本生成新词、复习和全部来源，分别为 `custom_new:<id>`、`custom_review:<id>` 和 `custom_all:<id>`。
+- 每个自定义词本显示 `custom_new:<id>` 日常听写和 `custom_review:<id>` 复习入口。
 - 自定义词与内置词共用进度 / 错题本 / 已掌握；`data/books` 的 all 视图和全局错题本会包含自定义词。
 - 导入接口：`POST /api/wordbooks/import`；删除：`POST /api/wordbooks/delete`；模板：`GET /api/wordbooks/template?format=json|csv`。
 - 导入/删除后后端会 `reload_custom`；如果手工改文件，需要重启服务。
@@ -97,7 +96,7 @@ Invoke-RestMethod http://127.0.0.1:8765/api/health
 python -m unittest discover -s tests -v
 ```
 
-覆盖：种子复现、词频前 N、答题纸往返、五连对、错题本派生、重置、API、AI 判卷、自定义词本。
+覆盖：按遍轮换、词频、答题纸往返、五连对、错题本派生、重置、AI 判卷、自定义词本。
 
 ## 注意
 
