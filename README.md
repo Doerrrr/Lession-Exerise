@@ -58,6 +58,18 @@ EXE 首次运行会在 exe 旁边创建 `data/`；如果目录不可写会改用
    - 结果页可逐词播放发音，也可点「重听本轮错题」重听答错和未作答的词。
 5. **继续**：返回听写，系统接着安排当前词库这一遍里尚未播放的词。
 
+## 词本发音音频
+
+词本和判卷结果页会预加载可见的美式英语音频。没有现成音频的词由设备语音朗读。常规听写沿用设置中的音色。
+
+部署时可选生成音频包。用独立 Python 环境安装 `piper-tts==1.4.2` 和 `lameenc==1.8.1`，从 [Piper LJSpeech medium](https://huggingface.co/rhasspy/piper-voices/tree/613b6e5ad36ddca4e70e171957291483dc244d9f/en/en_US/ljspeech/medium) 下载 `en_US-ljspeech-medium.onnx` 和同名 `.onnx.json`。该音色的训练录音来自公有领域的 [LJ Speech Dataset](https://keithito.com/LJ-Speech-Dataset/)。
+
+```bash
+python tools/build_pronunciations.py --model /path/to/en_US-ljspeech-medium.onnx
+```
+
+生成的 `web/pronunciation/us-v1/` 随网站部署，网站进程直接读取音频文件。
+
 ## 导入自定义词本
 
 支持把自己的单词表导进来，和内置词库共用复习、错题和掌握进度。

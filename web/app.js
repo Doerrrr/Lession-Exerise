@@ -30,6 +30,7 @@ const state = {
   settings: {},
   recent: [],
   pending: [],
+  pronunciationAudio: false,
   ai: { configured: false, model: 'deepseek-chat', base_url: 'https://api.deepseek.com', masked_key: '' },
   auth: { mode: 'local', authenticated: true, username: 'local' },
   mysql: {},
@@ -166,6 +167,10 @@ function isSessionBusy() {
 }
 
 function showView(name) {
+  if (name !== state.view && activeWordPreview) {
+    stopWordPreview();
+    if (activeSpeech) cancelSpeech();
+  }
   state.view = name;
   $$('.view').forEach((view) => view.classList.toggle('active', view.id === `view-${name}`));
   $$('.nav-btn').forEach((btn) => btn.classList.toggle('active', btn.dataset.nav === name));
@@ -290,6 +295,7 @@ async function loadState() {
     state.mysql = data.mysql || state.mysql;
     state.wordbooks = data.wordbooks || [];
     state.ai = data.ai || state.ai;
+    state.pronunciationAudio = data.pronunciation_audio === true;
     if (data.settings && data.settings.threshold) state.settings.threshold = data.settings.threshold;
     renderStats();
     renderSources();
@@ -920,14 +926,24 @@ function selectedVoice() {
    inaudible low-frequency oscillator.  Android's TTS and Chrome's TTS both
    benefit: the first word no longer has to wake the headset by itself. */
 let audioKeepAlive = null;
+let playbackContext = null;
+
+function audioContext() {
+  if (!playbackContext) {
+    const AudioContext = window.AudioContext || window.webkitAudioContext;
+    if (!AudioContext) return null;
+    try { playbackContext = new AudioContext(); }
+    catch (err) { return null; }
+  }
+  return playbackContext;
+}
 
 function startAudioKeepAlive() {
   if (!state.keepAudioAlive) return;
   try {
     if (!audioKeepAlive) {
-      const Ctx = window.AudioContext || window.webkitAudioContext;
-      if (!Ctx) return;
-      const ctx = new Ctx();
+      const ctx = audioContext();
+      if (!ctx) return;
       const gain = ctx.createGain();
       gain.gain.value = 0.0001;
       const osc = ctx.createOscillator();
@@ -1081,31 +1097,121 @@ async function testVoice() {
   }
 }
 
+const pronunciationClips = new Map();
+let pronunciationObserver = null;
+
+function pronunciationClip(word, ctx) {
+  const key = word.toLowerCase().replace(/’/g, "'");
+  if (!/^[a-z0-9][a-z0-9'-]{0,63}$/.test(key)) return null;
+  let clip = pronunciationClips.get(key);
+  if (clip) {
+    pronunciationClips.delete(key);
+  } else {
+    clip = { buffer: null, loading: null };
+    clip.loading = fetch(`/pronunciation/us-v1/${encodeURIComponent(key)}.mp3`)
+      .then((response) => response.ok ? response.arrayBuffer() : null)
+      .then((data) => data ? ctx.decodeAudioData(data) : null)
+      .then((buffer) => {
+        clip.buffer = buffer;
+        return buffer;
+      })
+      .catch(() => {
+        if (pronunciationClips.get(key) === clip) pronunciationClips.delete(key);
+        return null;
+      });
+  }
+  pronunciationClips.set(key, clip);
+  if (pronunciationClips.size > 64) {
+    pronunciationClips.delete(pronunciationClips.keys().next().value);
+  }
+  return clip;
+}
+
+function preloadPronunciations(container) {
+  if (!state.pronunciationAudio || !('IntersectionObserver' in window)) return;
+  pronunciationObserver?.disconnect();
+  pronunciationObserver = new IntersectionObserver((entries, observer) => {
+    for (const entry of entries) {
+      if (!entry.isIntersecting) continue;
+      observer.unobserve(entry.target);
+      const ctx = audioContext();
+      if (ctx) pronunciationClip(entry.target.dataset.speakWord, ctx);
+    }
+  }, { rootMargin: '100px 0px' });
+  for (const button of $$('[data-speak-word]', container)) {
+    pronunciationObserver.observe(button);
+  }
+}
+
+function stopWordPreview() {
+  if (!activeWordPreview) return;
+  const { button, source } = activeWordPreview;
+  activeWordPreview = null;
+  button.classList.remove('is-speaking');
+  if (source) source.stop();
+}
+
+async function playWordClip(preview, word) {
+  const ctx = audioContext();
+  if (!ctx) return false;
+  const clip = pronunciationClip(word, ctx);
+  if (!clip) return false;
+  // Resume during the click gesture, so a decoded clip can start immediately.
+  if (ctx.state !== 'running') ctx.resume().catch(() => {});
+  let buffer = clip.buffer;
+  if (!buffer) {
+    let timer;
+    const deadline = new Promise((resolve) => { timer = setTimeout(() => resolve(null), 300); });
+    buffer = await Promise.race([clip.loading, deadline]);
+    clearTimeout(timer);
+  }
+  if (!buffer || activeWordPreview !== preview) return false;
+
+  const source = ctx.createBufferSource();
+  source.buffer = buffer;
+  source.playbackRate.value = state.rate;
+  source.connect(ctx.destination);
+  source.onended = () => {
+    source.disconnect();
+    preview.source = null;
+    if (activeWordPreview === preview) stopWordPreview();
+  };
+  try {
+    source.start();
+    preview.source = source;
+    return true;
+  } catch (err) {
+    source.disconnect();
+    return false;
+  }
+}
+
 async function speakWord(button) {
   const text = button.dataset.speakWord?.trim();
   if (!text) return;
-  if (!state.voices.length) loadVoices();
-  if (!state.voices.length) {
-    toast('没有可用的英文语音，请使用 Edge 或安装英文语音', 'error');
-    return;
-  }
+  stopWordPreview();
+  const synth = window.speechSynthesis;
+  if (activeSpeech || synth?.speaking || synth?.pending) cancelSpeech();
 
-  const preview = { button };
-  activeWordPreview?.button.classList.remove('is-speaking');
+  const preview = { button, source: null };
   activeWordPreview = preview;
   button.classList.add('is-speaking');
   startAudioKeepAlive();
 
   try {
+    if (state.pronunciationAudio && await playWordClip(preview, text)) return;
+    if (activeWordPreview !== preview) return;
+    if (!state.voices.length) loadVoices();
+    if (!state.voices.length) {
+      toast('没有可用的英文语音，请使用 Edge 或安装英文语音', 'error');
+      return;
+    }
     const result = await speakText(text, { preferLocal: true });
     if (!result.ok && !result.canceled && activeWordPreview === preview) {
       toast(`语音播放失败：${result.error}`, 'error');
     }
   } finally {
-    if (activeWordPreview === preview) {
-      button.classList.remove('is-speaking');
-      activeWordPreview = null;
-    }
+    if (activeWordPreview === preview && !preview.source) stopWordPreview();
   }
 }
 
@@ -1909,6 +2015,7 @@ function renderResult(report) {
     </div>
   `;
   if (form) form.classList.add('hidden');
+  preloadPronunciations(panel);
 }
 
 /* ------------------------------------------------------------------ */
@@ -1988,6 +2095,7 @@ function renderBooks(data) {
         </tr>`;
     }).join('');
   }
+  preloadPronunciations(body);
   if (pager) {
     const pages = Math.max(1, Math.ceil(Number(data.total || 0) / Number(state.books.pageSize || 50)));
     const page = Number(state.books.page || 1);

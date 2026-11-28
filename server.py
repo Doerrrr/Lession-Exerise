@@ -199,6 +199,7 @@ class App:
             "recent_sessions": recent,
             "pending": pending_sessions(self.data_dir),
             "ai": ai.ai_status(self.ai_data_dir),
+            "pronunciation_audio": (self.web_dir / "pronunciation" / "us-v1").is_dir(),
             "wordbooks": self.words.custom_book_summaries(progress),
             "mysql": self.mysql.status(),
         }
@@ -1051,6 +1052,12 @@ def make_handler(app: App, context: Any = None):
 
         # ------------------------------------------------------------------
         def _static(self, path: str) -> None:
+            if re.fullmatch(r"/pronunciation/us-v1/[a-z0-9][a-z0-9'-]{0,63}\.mp3", path):
+                clip = app.web_dir / path.lstrip("/")
+                if not clip.is_file():
+                    raise ApiError(404, "Not found")
+                self._bytes(200, clip.read_bytes(), "audio/mpeg", cache_control="public, max-age=604800")
+                return
             if path in {"", "/"}:
                 file_path = app.web_dir / "index.html"
             else:
@@ -1088,12 +1095,15 @@ def make_handler(app: App, context: Any = None):
         def _text(self, status: int, text: str, content_type: str, *, extra: dict[str, str] | None = None) -> None:
             self._bytes(status, text.encode("utf-8"), content_type, extra=extra)
 
-        def _bytes(self, status: int, body: bytes, content_type: str, *, extra: dict[str, str] | None = None) -> None:
+        def _bytes(
+            self, status: int, body: bytes, content_type: str, *,
+            extra: dict[str, str] | None = None, cache_control: str = "no-store",
+        ) -> None:
             self.send_response(status)
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(body)))
             self.send_header("X-Content-Type-Options", "nosniff")
-            self.send_header("Cache-Control", "no-store")
+            self.send_header("Cache-Control", cache_control)
             for key, value in (extra or {}).items():
                 self.send_header(key, value)
             self.end_headers()

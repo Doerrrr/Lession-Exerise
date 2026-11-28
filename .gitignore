@@ -13,6 +13,7 @@ data/server.json
 data/users/
 
 # build artifacts and local Android toolchain/signing
+web/pronunciation/
 build-tools/
 build/
 dist/

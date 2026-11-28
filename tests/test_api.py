@@ -6,6 +6,7 @@ import sys
 import tempfile
 import threading
 import unittest
+import urllib.error
 import urllib.request
 from datetime import date, timedelta
 from http.server import ThreadingHTTPServer
@@ -114,6 +115,30 @@ class ApiTests(unittest.TestCase):
         status, html = self.request("GET", "/")
         self.assertEqual(status, 200)
         self.assertIn("听写本", html)
+
+    def test_optional_pronunciation_clips_are_served_as_cacheable_audio(self):
+        self.app.web_dir = self.data / "web"
+        _, state = self.request("GET", "/api/state")
+        self.assertFalse(state["pronunciation_audio"])
+        clips = self.app.web_dir / "pronunciation" / "us-v1"
+        clips.mkdir(parents=True)
+        clip = b"ID3\x00\xff"
+        (clips / "apple.mp3").write_bytes(clip)
+        _, state = self.request("GET", "/api/state")
+        self.assertTrue(state["pronunciation_audio"])
+
+        with urllib.request.urlopen(f"{self.base}/pronunciation/us-v1/apple.mp3") as response:
+            self.assertEqual(response.status, 200)
+            self.assertEqual(response.headers.get_content_type(), "audio/mpeg")
+            self.assertEqual(response.headers.get("Cache-Control"), "public, max-age=604800")
+            self.assertEqual(response.read(), clip)
+
+        (clips.parent / "private.mp3").write_bytes(b"outside the clip folder")
+        for path in ("custom.mp3", "%2E%2E/private.mp3"):
+            with self.assertRaises(urllib.error.HTTPError) as error:
+                urllib.request.urlopen(f"{self.base}/pronunciation/us-v1/{path}")
+            self.assertEqual(error.exception.code, 404)
+            error.exception.close()
 
     def test_create_session_is_reproducible_and_hides_answers(self):
         body = {"source": "new_cet4", "pool": 5, "count": 3, "seed": 123456,
