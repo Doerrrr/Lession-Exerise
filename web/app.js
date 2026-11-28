@@ -181,6 +181,7 @@ function navigate(name) {
     if (!window.confirm('正在听写，离开会停止本轮播放。确定离开吗？')) return;
     stopPlayback();
   }
+  if (name === 'books') startAudioKeepAlive();
   showView(name);
   if (name === 'setup') loadState();
 }
@@ -851,6 +852,7 @@ function androidTtsAvailable() {
 
 const speechCanceled = { ok: false, canceled: true };
 let activeSpeech = null;
+let activeWordPreview = null;
 
 function speechFailure(error) {
   return ['interrupted', 'canceled'].includes(error) ? speechCanceled : { ok: false, error };
@@ -995,7 +997,7 @@ function androidSpeakText(text, signal) {
   });
 }
 
-function webSpeakText(text, signal) {
+function webSpeakText(text, signal, voice = selectedVoice()) {
   return new Promise((resolve) => {
     if (!('speechSynthesis' in window)) {
       resolve({ ok: false, error: 'unsupported' });
@@ -1003,37 +1005,40 @@ function webSpeakText(text, signal) {
     }
     const synth = window.speechSynthesis;
     const utterance = new SpeechSynthesisUtterance(text);
-    const voice = selectedVoice();
     if (voice && voice.voiceURI !== 'android-tts') utterance.voice = voice;
     utterance.lang = (voice && voice.lang && voice.voiceURI !== 'android-tts') ? voice.lang : 'en-US';
     utterance.rate = state.rate;
     utterance.volume = 1;
+    let started = false;
     const finish = (result) => {
       clearTimeout(timer);
       signal.removeEventListener('abort', onAbort);
+      utterance.onstart = null;
       utterance.onend = null;
       utterance.onerror = null;
       resolve(result);
     };
     const onAbort = () => finish(speechCanceled);
     const timer = setTimeout(
-      () => finish({ ok: false, error: 'timeout' }),
+      () => finish({ ok: false, error: 'timeout', started }),
       Math.max(8000, String(text).length * 1500),
     );
     signal.addEventListener('abort', onAbort, { once: true });
+    utterance.onstart = () => { started = true; };
     utterance.onend = () => finish({ ok: true });
-    utterance.onerror = (event) => finish(speechFailure(event?.error || 'error'));
+    utterance.onerror = (event) => finish({ ...speechFailure(event?.error || 'error'), started });
     try {
-      synth.resume();
+      if (synth.paused) synth.resume();
       synth.speak(utterance);
     } catch (err) {
-      finish({ ok: false, error: String(err) });
+      finish({ ok: false, error: String(err), started });
     }
   });
 }
 
-async function speakText(text) {
-  cancelSpeech();
+async function speakText(text, { preferLocal = false } = {}) {
+  const synth = window.speechSynthesis;
+  if (activeSpeech || synth?.speaking || synth?.pending) cancelSpeech();
   const request = new AbortController();
   activeSpeech = request;
   const { signal } = request;
@@ -1047,8 +1052,18 @@ async function speakText(text) {
       if (fallback.ok || fallback.canceled) return fallback;
       return { ok: false, error: `${native.error}；Web TTS: ${fallback.error}` };
     }
-    const result = await webSpeakText(text, signal);
-    return signal.aborted ? speechCanceled : result;
+    const voice = selectedVoice();
+    const localVoice = preferLocal && voice?.localService === false
+      ? state.voices.find((candidate) => candidate.localService
+        && candidate.lang.toLowerCase() === voice.lang.toLowerCase())
+      : null;
+    const result = await webSpeakText(text, signal, localVoice || voice);
+    if (signal.aborted) return speechCanceled;
+    if (localVoice && !result.ok && !result.canceled && !result.started) {
+      if (synth.pending || synth.speaking) synth.cancel();
+      return await webSpeakText(text, signal, voice);
+    }
+    return result;
   } finally {
     if (activeSpeech === request) activeSpeech = null;
   }
@@ -1066,17 +1081,32 @@ async function testVoice() {
   }
 }
 
-function speakWord(word) {
-  const text = String(word || '').trim();
+async function speakWord(button) {
+  const text = button.dataset.speakWord?.trim();
   if (!text) return;
+  if (!state.voices.length) loadVoices();
   if (!state.voices.length) {
     toast('没有可用的英文语音，请使用 Edge 或安装英文语音', 'error');
     return;
   }
+
+  const preview = { button };
+  activeWordPreview?.button.classList.remove('is-speaking');
+  activeWordPreview = preview;
+  button.classList.add('is-speaking');
   startAudioKeepAlive();
-  speakText(text).then((result) => {
-    if (!result.ok && !result.canceled) toast(`语音播放失败：${result.error}`, 'error');
-  });
+
+  try {
+    const result = await speakText(text, { preferLocal: true });
+    if (!result.ok && !result.canceled && activeWordPreview === preview) {
+      toast(`语音播放失败：${result.error}`, 'error');
+    }
+  } finally {
+    if (activeWordPreview === preview) {
+      button.classList.remove('is-speaking');
+      activeWordPreview = null;
+    }
+  }
 }
 
 /* ------------------------------------------------------------------ */
@@ -2299,7 +2329,7 @@ function bindEvents() {
     const familiar = event.target.closest('[data-familiar-word]');
     if (familiar) { changeFamiliar(familiar); return; }
     const speak = event.target.closest('[data-speak-word]');
-    if (speak) { speakWord(speak.dataset.speakWord); return; }
+    if (speak) { speakWord(speak); return; }
     const replay = event.target.closest('[data-replay-session]');
     if (replay) { replaySession(replay.dataset.replaySession); return; }
     const retry = event.target.closest('[data-retry-wrong]');
@@ -2375,7 +2405,7 @@ function bindEvents() {
     const familiar = event.target.closest('[data-familiar-word]');
     if (familiar) { changeFamiliar(familiar); return; }
     const speak = event.target.closest('[data-speak-word]');
-    if (speak) { speakWord(speak.dataset.speakWord); return; }
+    if (speak) { speakWord(speak); return; }
     const reset = event.target.closest('[data-reset-word]');
     if (reset) { resetWord(reset.dataset.resetWord); return; }
     const detail = event.target.closest('[data-word-detail]');
