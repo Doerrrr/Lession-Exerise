@@ -60,7 +60,7 @@ EXE 首次运行会在 exe 旁边创建 `data/`；如果目录不可写会改用
 
 ## 词本发音音频
 
-词本和判卷结果页会预加载可见的美式英语音频。听写时默认预加载接下来的词。关闭「预加载美式发音」可用所选英文语音听写。没有现成音频的词由设备语音朗读。
+词本和判卷结果页会预加载可见的美式英语音频。浏览器提供 Jenny 时，听写默认使用 Jenny。其他设备默认预加载接下来的词。可以开启「预加载美式发音」以加快切词，或从英文语音列表选择音色。没有现成音频的词由设备语音朗读。
 
 部署时可选生成音频包。用独立 Python 环境安装 `piper-tts==1.4.2` 和 `lameenc==1.8.1`，从 [Piper LJSpeech medium](https://huggingface.co/rhasspy/piper-voices/tree/613b6e5ad36ddca4e70e171957291483dc244d9f/en/en_US/ljspeech/medium) 下载 `en_US-ljspeech-medium.onnx` 和同名 `.onnx.json`。该音色的训练录音来自公有领域的 [LJ Speech Dataset](https://keithito.com/LJ-Speech-Dataset/)。
 

@@ -31,7 +31,8 @@ const state = {
   recent: [],
   pending: [],
   pronunciationAudio: false,
-  sessionAudioPreload: true,
+  sessionAudioPreloadChoice: null,
+  sessionUseClips: null,
   ai: { configured: false, model: 'deepseek-chat', base_url: 'https://api.deepseek.com', masked_key: '' },
   auth: { mode: 'local', authenticated: true, username: 'local' },
   mysql: {},
@@ -49,6 +50,7 @@ const state = {
   repeat: 1,
   rate: 1,
   voiceURI: '',
+  voicePreference: '',
   showWord: false,
   keepAudioAlive: true,
   phase: 'idle',
@@ -300,7 +302,7 @@ async function loadState() {
     state.wordbooks = data.wordbooks || [];
     state.ai = data.ai || state.ai;
     state.pronunciationAudio = data.pronunciation_audio === true;
-    $('#session-audio-option').classList.toggle('hidden', !state.pronunciationAudio);
+    updateSessionAudioOption();
     if (data.settings && data.settings.threshold) state.settings.threshold = data.settings.threshold;
     renderStats();
     renderSources();
@@ -715,9 +717,10 @@ function savePlaybackSettings() {
     repeat: state.repeat,
     rate: state.rate,
     voiceURI: state.voiceURI,
+    voicePreference: state.voicePreference,
     showWord: state.showWord,
     keepAudioAlive: state.keepAudioAlive,
-    sessionAudioPreload: state.sessionAudioPreload,
+    sessionAudioPreloadChoice: state.sessionAudioPreloadChoice,
     source: $('#source') ? $('#source').value : '',
   };
   localStorage.setItem('dictation.playback', JSON.stringify(payload));
@@ -739,13 +742,15 @@ function restorePlaybackSettings() {
     $('#rate').value = String(state.rate);
   }
   state.voiceURI = saved.voiceURI || '';
+  state.voicePreference = saved.voicePreference || '';
   state.showWord = Boolean(saved.showWord);
   $('#show-word').checked = state.showWord;
   state.keepAudioAlive = saved.keepAudioAlive !== false;
   const keepAudio = $('#keep-audio');
   if (keepAudio) keepAudio.checked = state.keepAudioAlive;
-  state.sessionAudioPreload = saved.sessionAudioPreload !== false;
-  $('#session-audio-preload').checked = state.sessionAudioPreload;
+  state.sessionAudioPreloadChoice = typeof saved.sessionAudioPreloadChoice === 'boolean'
+    ? saved.sessionAudioPreloadChoice : (saved.sessionAudioPreload === false ? false : null);
+  updateSessionAudioOption();
   updateIntervalLabel();
   updateRateLabel();
 }
@@ -878,50 +883,46 @@ window.__androidTtsDone = function (id, ok, reason) {
   if (finish) finish(ok ? { ok: true } : speechFailure(reason || 'android-tts'));
 };
 
+function jennyVoice() {
+  const jenny = /\bjenny(?:neural)?\b/i;
+  return state.voices.find((voice) => /^en[-_]us$/i.test(voice.lang)
+    && jenny.test(`${voice.name} ${voice.voiceURI}`));
+}
+
 function loadVoices() {
   const select = $('#voice');
   if (!select) return;
   if (androidTtsAvailable()) {
     state.voices = [{ name: 'Android 系统语音', lang: 'en-US', voiceURI: 'android-tts' }];
-    select.innerHTML = '<option value="android-tts">Android 系统语音 (en-US)</option>';
-    select.value = 'android-tts';
+    select.replaceChildren(new Option('Android 系统语音 (en-US)', 'android-tts'));
     state.voiceURI = 'android-tts';
-    setVoiceDiagnostic();
-    return;
+  } else {
+    const synth = window.speechSynthesis;
+    const all = synth?.getVoices() || [];
+    state.voices = all.filter((voice) => /^en/i.test(voice.lang));
+    const jenny = jennyVoice();
+    select.replaceChildren(new Option(jenny ? '自动（Jenny）' : '自动（设备音色）', ''));
+    if (state.voices.length) {
+      for (const voice of state.voices) {
+        select.add(new Option(`${voice.name} (${voice.lang})`, voice.voiceURI));
+      }
+      const preference = state.voices.find((voice) => voice.voiceURI === state.voicePreference);
+      const previous = state.voices.find((voice) => voice.voiceURI === state.voiceURI);
+      const natural = /natural|online|aria|guy|zira|william|sonia|ryan/i;
+      const us = state.voices.filter((voice) => /^en[-_]us/i.test(voice.lang));
+      const gb = state.voices.filter((voice) => /^en[-_]gb/i.test(voice.lang));
+      const chosen = preference || jenny || previous
+        || us.find((voice) => natural.test(voice.name)) || gb.find((voice) => natural.test(voice.name))
+        || state.voices.find((voice) => natural.test(voice.name)) || us[0] || gb[0] || state.voices[0];
+      select.value = preference?.voiceURI || '';
+      select.title = chosen.name;
+      state.voiceURI = chosen.voiceURI;
+    } else {
+      select.options[0].textContent = synth ? '未检测到英文语音' : '不支持语音';
+      select.title = '';
+    }
   }
-  if (!('speechSynthesis' in window)) {
-    select.innerHTML = '<option value="">不支持语音</option>';
-    state.voices = [];
-    setVoiceDiagnostic();
-    return;
-  }
-  const all = window.speechSynthesis.getVoices() || [];
-  state.voices = all.filter((voice) => String(voice.lang || '').toLowerCase().startsWith('en'));
-  const saved = state.voiceURI || loadPlayback().voiceURI || '';
-  select.innerHTML = '';
-  if (!state.voices.length) {
-    select.innerHTML = '<option value="">未检测到英文语音</option>';
-    setVoiceDiagnostic();
-    return;
-  }
-  for (const voice of state.voices) {
-    const option = document.createElement('option');
-    option.value = voice.voiceURI;
-    option.textContent = `${voice.name} (${voice.lang})`;
-    select.appendChild(option);
-  }
-  let chosen = state.voices.find((voice) => voice.voiceURI === saved);
-  if (!chosen) {
-    const lowerLang = (voice) => String(voice.lang || '').toLowerCase();
-    const isNatural = (voice) => /natural|online|aria|jenny|guy|zira|william|sonia|ryan/i.test(voice.name);
-    const us = state.voices.filter((voice) => lowerLang(voice).startsWith('en-us'));
-    const gb = state.voices.filter((voice) => lowerLang(voice).startsWith('en-gb'));
-    chosen = us.find(isNatural) || gb.find(isNatural) || state.voices.find(isNatural)
-      || us[0] || gb[0] || state.voices[0];
-  }
-  select.value = chosen.voiceURI;
-  select.title = chosen.name;
-  state.voiceURI = chosen.voiceURI;
+  updateSessionAudioOption();
   setVoiceDiagnostic();
 }
 
@@ -1354,7 +1355,14 @@ function cancelSpeech() {
 }
 
 function useSessionClips() {
-  return state.pronunciationAudio && state.sessionAudioPreload;
+  const hasPreferredVoice = state.voices.some((voice) => voice.voiceURI === state.voicePreference);
+  return state.pronunciationAudio
+    && (state.sessionAudioPreloadChoice ?? (!jennyVoice() && !hasPreferredVoice));
+}
+
+function updateSessionAudioOption() {
+  $('#session-audio-option').classList.toggle('hidden', !state.pronunciationAudio);
+  $('#session-audio-preload').checked = useSessionClips();
 }
 
 function prepareSessionAudio() {
@@ -1391,6 +1399,7 @@ function startSession(session) {
     : readDraft(session.id);
   state.sessionAnswers = { ...(savedAnswers || {}) };
   state.sessionLocked = Boolean(session.has_check);
+  state.sessionUseClips = null;
   state.mode = session.mode === 'manual' ? 'manual' : 'auto';
   state.interval = Number(session.interval || state.interval || 6);
   state.repeat = Number(session.repeat) === 2 ? 2 : 1;
@@ -1449,7 +1458,7 @@ async function playCurrent() {
   }
   updateSessionUI();
   const repeats = state.repeat === 2 ? 2 : 1;
-  const prerecorded = useSessionClips();
+  const prerecorded = state.sessionUseClips ??= useSessionClips();
   for (let round = 0; round < repeats; round += 1) {
     if (token !== state.runToken) return;
     if (round > 0) {
@@ -2496,14 +2505,14 @@ function bindEvents() {
       savePlaybackSettings();
     });
   }
-  $('#voice').addEventListener('change', () => {
-    state.voiceURI = $('#voice').value;
-    $('#voice').title = ($('#voice').selectedOptions[0] || {}).textContent || '';
+  $('#voice').addEventListener('change', (event) => {
+    state.voicePreference = event.currentTarget.value;
+    state.sessionAudioPreloadChoice = null;
+    loadVoices();
     savePlaybackSettings();
-    setVoiceDiagnostic();
   });
   $('#session-audio-preload').addEventListener('change', (event) => {
-    state.sessionAudioPreload = event.currentTarget.checked;
+    state.sessionAudioPreloadChoice = event.currentTarget.checked;
     savePlaybackSettings();
   });
   $('#test-voice').addEventListener('click', () => testVoice({ prerecorded: useSessionClips() }));
