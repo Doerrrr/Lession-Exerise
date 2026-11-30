@@ -31,6 +31,7 @@ const state = {
   recent: [],
   pending: [],
   pronunciationAudio: false,
+  sessionAudioPreload: true,
   ai: { configured: false, model: 'deepseek-chat', base_url: 'https://api.deepseek.com', masked_key: '' },
   auth: { mode: 'local', authenticated: true, username: 'local' },
   mysql: {},
@@ -299,6 +300,7 @@ async function loadState() {
     state.wordbooks = data.wordbooks || [];
     state.ai = data.ai || state.ai;
     state.pronunciationAudio = data.pronunciation_audio === true;
+    $('#session-audio-option').classList.toggle('hidden', !state.pronunciationAudio);
     if (data.settings && data.settings.threshold) state.settings.threshold = data.settings.threshold;
     renderStats();
     renderSources();
@@ -715,6 +717,7 @@ function savePlaybackSettings() {
     voiceURI: state.voiceURI,
     showWord: state.showWord,
     keepAudioAlive: state.keepAudioAlive,
+    sessionAudioPreload: state.sessionAudioPreload,
     source: $('#source') ? $('#source').value : '',
   };
   localStorage.setItem('dictation.playback', JSON.stringify(payload));
@@ -741,6 +744,8 @@ function restorePlaybackSettings() {
   state.keepAudioAlive = saved.keepAudioAlive !== false;
   const keepAudio = $('#keep-audio');
   if (keepAudio) keepAudio.checked = state.keepAudioAlive;
+  state.sessionAudioPreload = saved.sessionAudioPreload !== false;
+  $('#session-audio-preload').checked = state.sessionAudioPreload;
   updateIntervalLabel();
   updateRateLabel();
 }
@@ -1055,13 +1060,18 @@ function webSpeakText(text, signal, voice = selectedVoice()) {
   });
 }
 
-async function speakText(text, { preferLocal = false } = {}) {
+async function speakText(text, { preferLocal = false, prerecorded = false } = {}) {
   const synth = window.speechSynthesis;
   if (activeSpeech || synth?.speaking || synth?.pending) cancelSpeech();
   const request = new AbortController();
   activeSpeech = request;
   const { signal } = request;
   try {
+    if (prerecorded) {
+      const result = await playSessionClip(text, signal);
+      if (signal.aborted) return speechCanceled;
+      if (result) return result;
+    }
     if (androidTtsAvailable()) {
       const native = await androidSpeakText(text, signal);
       if (signal.aborted) return speechCanceled;
@@ -1088,13 +1098,13 @@ async function speakText(text, { preferLocal = false } = {}) {
   }
 }
 
-async function testVoice() {
-  if (!state.voices.length) {
+async function testVoice({ prerecorded = false } = {}) {
+  if (!prerecorded && !state.voices.length) {
     toast('没有可用的英文语音，请使用 Edge 或安装英文语音', 'error');
     return;
   }
   startAudioKeepAlive();
-  const result = await speakText('abandon');
+  const result = await speakText('abandon', { prerecorded });
   if (!result.ok && !result.canceled) {
     toast(`语音播放失败：${result.error}。可在设置 → 语音诊断里打开系统语音设置。`, 'error');
   }
@@ -1229,23 +1239,63 @@ async function playWordClip(preview) {
   if (activeWordPreview !== preview) return false;
 
   setPreviewLoading(preview, false);
+  preview.source = startClipPlayback(ctx, buffer, () => {
+    preview.source = null;
+    if (activeWordPreview === preview) stopWordPreview();
+  });
+  return Boolean(preview.source);
+}
+
+function startClipPlayback(ctx, buffer, onEnded) {
   const source = ctx.createBufferSource();
   source.buffer = buffer;
   source.playbackRate.value = state.rate;
   source.connect(ctx.destination);
   source.onended = () => {
     source.disconnect();
-    preview.source = null;
-    if (activeWordPreview === preview) stopWordPreview();
+    onEnded();
   };
   try {
     source.start();
-    preview.source = source;
-    return true;
+    return source;
   } catch (err) {
     source.disconnect();
-    return false;
+    return null;
   }
+}
+
+async function playSessionClip(word, signal) {
+  const key = pronunciationKey(word);
+  const ctx = key && audioContext();
+  if (!ctx) return null;
+
+  const resume = ctx.state === 'running' ? null : resumeWordAudio(ctx);
+  pronunciationPreloadQueue.delete(key);
+  const clip = pronunciationClip(key, ctx, 'high');
+  const cancelDownload = () => {
+    if (clip.priority === 'high') clip.controller?.abort();
+  };
+  signal.addEventListener('abort', cancelDownload, { once: true });
+  const buffer = clip.buffer || await clip.loading;
+  signal.removeEventListener('abort', cancelDownload);
+  if (!buffer || signal.aborted) return null;
+
+  if (ctx.state !== 'running') {
+    await (resume || resumeWordAudio(ctx));
+    if (ctx.state !== 'running' || signal.aborted) return null;
+  }
+  return new Promise((resolve) => {
+    const onAbort = () => {
+      source.stop();
+      resolve(speechCanceled);
+    };
+    const source = startClipPlayback(ctx, buffer, () => {
+      signal.removeEventListener('abort', onAbort);
+      resolve(signal.aborted ? speechCanceled : { ok: true });
+    });
+    if (source) signal.addEventListener('abort', onAbort, { once: true });
+    else resolve(null);
+  });
 }
 
 async function speakWord(button) {
@@ -1291,14 +1341,37 @@ function clearPlaybackTimers() {
 
 function cancelSpeech() {
   // Settle the previous request before a driver can report its interruption.
-  activeSpeech?.abort();
+  const request = activeSpeech;
+  request?.abort();
   activeSpeech = null;
-  if (androidTtsAvailable()) {
+  if (request && androidTtsAvailable()) {
     try { window.AndroidTTS.stop(); } catch (err) { /* ignore */ }
   }
-  if ('speechSynthesis' in window) {
-    try { window.speechSynthesis.cancel(); } catch (err) { /* ignore */ }
+  const synth = window.speechSynthesis;
+  if (synth && (request || synth.speaking || synth.pending)) {
+    try { synth.cancel(); } catch (err) { /* ignore */ }
   }
+}
+
+function useSessionClips() {
+  return state.pronunciationAudio && state.sessionAudioPreload;
+}
+
+function prepareSessionAudio() {
+  startAudioKeepAlive();
+  if (useSessionClips()) {
+    const ctx = audioContext();
+    if (ctx && ctx.state !== 'running') ctx.resume().catch(() => {});
+  }
+}
+
+function prefetchSessionWords(from) {
+  pronunciationPreloadQueue.clear();
+  for (const item of state.words.slice(from, from + 8)) {
+    const key = pronunciationKey(item.word);
+    if (key) pronunciationPreloadQueue.add(key);
+  }
+  startPronunciationPreloads();
 }
 
 function startSession(session) {
@@ -1335,8 +1408,9 @@ function startSession(session) {
     showView('setup');
     return;
   }
+  if (useSessionClips()) prefetchSessionWords(0);
+  else warmUpSpeech();
   startCountdown();
-  warmUpSpeech();
   setTimeout(focusSessionAnswer, 200);
 }
 
@@ -1375,13 +1449,16 @@ async function playCurrent() {
   }
   updateSessionUI();
   const repeats = state.repeat === 2 ? 2 : 1;
+  const prerecorded = useSessionClips();
   for (let round = 0; round < repeats; round += 1) {
     if (token !== state.runToken) return;
     if (round > 0) {
       await new Promise((resolve) => setTimeout(resolve, 550));
     }
     if (token !== state.runToken) return;
-    const result = await speakText(word.word);
+    const playback = speakText(word.word, { prerecorded });
+    if (prerecorded && round === 0) prefetchSessionWords(state.index + 1);
+    const result = await playback;
     if (token !== state.runToken) return;
     if (result.ok && !state.playedNumbers.has(word.n)) {
       state.playedNumbers.add(word.n);
@@ -1408,6 +1485,7 @@ async function playCurrent() {
 function startGap(token) {
   state.phase = 'gap';
   state.gapLeft = state.interval * 1000;
+  const deadline = performance.now() + state.gapLeft;
   updateSessionUI();
   if (state.gapTimer) clearInterval(state.gapTimer);
   state.gapTimer = setInterval(() => {
@@ -1416,7 +1494,7 @@ function startGap(token) {
       state.gapTimer = null;
       return;
     }
-    state.gapLeft -= 100;
+    state.gapLeft = Math.max(0, deadline - performance.now());
     if (state.gapLeft <= 0) {
       clearInterval(state.gapTimer);
       state.gapTimer = null;
@@ -2311,7 +2389,7 @@ function renderHistory() {
 
 async function replaySession(id) {
   try {
-    startAudioKeepAlive();
+    prepareSessionAudio();
     if (isSessionBusy()) {
       if (!window.confirm('正在听写，重新开始另一轮会停止当前播放。继续吗？')) return;
       stopPlayback();
@@ -2325,7 +2403,7 @@ async function replaySession(id) {
 
 async function retryWrongWords(id) {
   try {
-    startAudioKeepAlive();
+    prepareSessionAudio();
     const data = await api(`/api/sessions/${id}/retry-wrong`, {
       method: 'POST',
       body: { mode: state.mode, interval: state.interval, repeat: state.repeat },
@@ -2424,7 +2502,11 @@ function bindEvents() {
     savePlaybackSettings();
     setVoiceDiagnostic();
   });
-  $('#test-voice').addEventListener('click', testVoice);
+  $('#session-audio-preload').addEventListener('change', (event) => {
+    state.sessionAudioPreload = event.currentTarget.checked;
+    savePlaybackSettings();
+  });
+  $('#test-voice').addEventListener('click', () => testVoice({ prerecorded: useSessionClips() }));
   $('#test-voice-2').addEventListener('click', testVoice);
   const androidTtsSettings = $('#android-tts-settings');
   if (androidTtsSettings && androidTtsAvailable()) {
@@ -2438,7 +2520,7 @@ function bindEvents() {
     });
   }
   $('#start-btn').addEventListener('click', () => {
-    startAudioKeepAlive();
+    prepareSessionAudio();
     startNewSession();
   });
   $('#refresh-state').addEventListener('click', async () => {
