@@ -167,9 +167,12 @@ function isSessionBusy() {
 }
 
 function showView(name) {
-  if (name !== state.view && activeWordPreview) {
-    stopWordPreview();
-    if (activeSpeech) cancelSpeech();
+  if (name !== state.view) {
+    resetPronunciationPreloads();
+    if (activeWordPreview) {
+      stopWordPreview();
+      if (activeSpeech) cancelSpeech();
+    }
   }
   state.view = name;
   $$('.view').forEach((view) => view.classList.toggle('active', view.id === `view-${name}`));
@@ -929,7 +932,7 @@ let audioKeepAlive = null;
 let playbackContext = null;
 
 function audioContext() {
-  if (!playbackContext) {
+  if (!playbackContext || playbackContext.state === 'closed') {
     const AudioContext = window.AudioContext || window.webkitAudioContext;
     if (!AudioContext) return null;
     try { playbackContext = new AudioContext(); }
@@ -1098,19 +1101,29 @@ async function testVoice() {
 }
 
 const pronunciationClips = new Map();
+const pronunciationPreloadQueue = new Set();
 let pronunciationObserver = null;
+let pronunciationPreloads = 0;
 
-function pronunciationClip(word, ctx) {
+function pronunciationKey(word) {
   const key = word.toLowerCase().replace(/’/g, "'");
-  if (!/^[a-z0-9][a-z0-9'-]{0,63}$/.test(key)) return null;
+  return /^[a-z0-9][a-z0-9'-]{0,63}$/.test(key) ? key : '';
+}
+
+function pronunciationClip(key, ctx, priority) {
   let clip = pronunciationClips.get(key);
-  if (clip) {
-    pronunciationClips.delete(key);
-  } else {
-    clip = { buffer: null, loading: null };
-    clip.loading = fetch(`/pronunciation/us-v1/${encodeURIComponent(key)}.mp3`)
-      .then((response) => response.ok ? response.arrayBuffer() : null)
-      .then((data) => data ? ctx.decodeAudioData(data) : null)
+  pronunciationClips.delete(key);
+  if (!clip || clip.controller?.signal.aborted) {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 6000);
+    clip = { buffer: null, loading: null, controller, priority };
+    clip.loading = fetch(`/pronunciation/us-v1/${encodeURIComponent(key)}.mp3`, {
+      signal: controller.signal, priority,
+    }).then((response) => {
+      if (response.status === 404) return null;
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      return response.arrayBuffer();
+    }).then((data) => data ? ctx.decodeAudioData(data) : null)
       .then((buffer) => {
         clip.buffer = buffer;
         return buffer;
@@ -1118,6 +1131,10 @@ function pronunciationClip(word, ctx) {
       .catch(() => {
         if (pronunciationClips.get(key) === clip) pronunciationClips.delete(key);
         return null;
+      })
+      .finally(() => {
+        clearTimeout(timeout);
+        clip.controller = null;
       });
   }
   pronunciationClips.set(key, clip);
@@ -1127,46 +1144,91 @@ function pronunciationClip(word, ctx) {
   return clip;
 }
 
-function preloadPronunciations(container) {
-  if (!state.pronunciationAudio || !('IntersectionObserver' in window)) return;
+function startPronunciationPreloads() {
+  if (!pronunciationPreloadQueue.size) return;
+  const ctx = audioContext();
+  if (!ctx) return;
+  // Leave connections available for the word the user actually clicks.
+  while (pronunciationPreloads < 2 && pronunciationPreloadQueue.size) {
+    const key = pronunciationPreloadQueue.values().next().value;
+    pronunciationPreloadQueue.delete(key);
+    if (pronunciationClips.has(key)) continue;
+    pronunciationPreloads += 1;
+    pronunciationClip(key, ctx, 'low').loading.then(() => {
+      pronunciationPreloads -= 1;
+      startPronunciationPreloads();
+    });
+  }
+}
+
+function resetPronunciationPreloads() {
   pronunciationObserver?.disconnect();
+  pronunciationObserver = null;
+  pronunciationPreloadQueue.clear();
+}
+
+function preloadPronunciations(container) {
+  resetPronunciationPreloads();
+  if (!state.pronunciationAudio || !('IntersectionObserver' in window)) return;
   pronunciationObserver = new IntersectionObserver((entries, observer) => {
+    if (observer !== pronunciationObserver) return;
     for (const entry of entries) {
       if (!entry.isIntersecting) continue;
       observer.unobserve(entry.target);
-      const ctx = audioContext();
-      if (ctx) pronunciationClip(entry.target.dataset.speakWord, ctx);
+      const key = pronunciationKey(entry.target.dataset.speakWord);
+      if (key) pronunciationPreloadQueue.add(key);
     }
+    startPronunciationPreloads();
   }, { rootMargin: '100px 0px' });
   for (const button of $$('[data-speak-word]', container)) {
     pronunciationObserver.observe(button);
   }
 }
 
-function stopWordPreview() {
-  if (!activeWordPreview) return;
-  const { button, source } = activeWordPreview;
-  activeWordPreview = null;
-  button.classList.remove('is-speaking');
-  if (source) source.stop();
+function setPreviewLoading(preview, loading) {
+  preview.button.title = loading ? '正在加载发音' : preview.title;
+  if (loading) preview.button.setAttribute('aria-busy', 'true');
+  else preview.button.removeAttribute('aria-busy');
 }
 
-async function playWordClip(preview, word) {
+function stopWordPreview(nextKey = '') {
+  if (!activeWordPreview) return;
+  const preview = activeWordPreview;
+  activeWordPreview = null;
+  preview.button.classList.remove('is-speaking');
+  setPreviewLoading(preview, false);
+  if (preview.key !== nextKey && preview.clip?.priority === 'high') {
+    preview.clip.controller?.abort();
+  }
+  if (preview.source) preview.source.stop();
+}
+
+function resumeWordAudio(ctx) {
+  let timer;
+  const deadline = new Promise((resolve) => { timer = setTimeout(resolve, 1000); });
+  return Promise.race([ctx.resume().catch(() => {}), deadline])
+    .finally(() => clearTimeout(timer));
+}
+
+async function playWordClip(preview) {
+  if (!preview.key) return false;
   const ctx = audioContext();
   if (!ctx) return false;
-  const clip = pronunciationClip(word, ctx);
-  if (!clip) return false;
-  // Resume during the click gesture, so a decoded clip can start immediately.
-  if (ctx.state !== 'running') ctx.resume().catch(() => {});
-  let buffer = clip.buffer;
-  if (!buffer) {
-    let timer;
-    const deadline = new Promise((resolve) => { timer = setTimeout(() => resolve(null), 300); });
-    buffer = await Promise.race([clip.loading, deadline]);
-    clearTimeout(timer);
-  }
+  // Resume during the click gesture, while the MP3 downloads in parallel.
+  const resume = ctx.state === 'running' ? null : resumeWordAudio(ctx);
+  pronunciationPreloadQueue.delete(preview.key);
+  const clip = pronunciationClip(preview.key, ctx, 'high');
+  preview.clip = clip;
+  if (!clip.buffer || resume) setPreviewLoading(preview, true);
+  const buffer = clip.buffer || await clip.loading;
   if (!buffer || activeWordPreview !== preview) return false;
+  if (ctx.state !== 'running') {
+    await (resume || resumeWordAudio(ctx));
+    if (ctx.state !== 'running') return false;
+  }
+  if (activeWordPreview !== preview) return false;
 
+  setPreviewLoading(preview, false);
   const source = ctx.createBufferSource();
   source.buffer = buffer;
   source.playbackRate.value = state.rate;
@@ -1189,18 +1251,20 @@ async function playWordClip(preview, word) {
 async function speakWord(button) {
   const text = button.dataset.speakWord?.trim();
   if (!text) return;
-  stopWordPreview();
+  const key = pronunciationKey(text);
+  stopWordPreview(key);
   const synth = window.speechSynthesis;
   if (activeSpeech || synth?.speaking || synth?.pending) cancelSpeech();
 
-  const preview = { button, source: null };
+  const preview = { button, key, title: button.title, clip: null, source: null };
   activeWordPreview = preview;
   button.classList.add('is-speaking');
   startAudioKeepAlive();
 
   try {
-    if (state.pronunciationAudio && await playWordClip(preview, text)) return;
+    if (state.pronunciationAudio && await playWordClip(preview)) return;
     if (activeWordPreview !== preview) return;
+    setPreviewLoading(preview, false);
     if (!state.voices.length) loadVoices();
     if (!state.voices.length) {
       toast('没有可用的英文语音，请使用 Edge 或安装英文语音', 'error');
@@ -1846,8 +1910,8 @@ async function runAiCheck() {
     state.currentSessionId = data.session.id;
     state.words = data.session.words || [];
     renderAnswers(data.session);
-    renderResult(data);
     showView('answers');
+    renderResult(data);
     await loadState();
     toast(`AI 判卷完成：正确 ${data.check.summary.correct} / ${data.check.summary.total}`);
   } catch (err) {
@@ -2015,7 +2079,7 @@ function renderResult(report) {
     </div>
   `;
   if (form) form.classList.add('hidden');
-  preloadPronunciations(panel);
+  if (state.view === 'answers') preloadPronunciations(panel);
 }
 
 /* ------------------------------------------------------------------ */
@@ -2095,7 +2159,7 @@ function renderBooks(data) {
         </tr>`;
     }).join('');
   }
-  preloadPronunciations(body);
+  if (state.view === 'books') preloadPronunciations(body);
   if (pager) {
     const pages = Math.max(1, Math.ceil(Number(data.total || 0) / Number(state.books.pageSize || 50)));
     const page = Number(state.books.page || 1);
