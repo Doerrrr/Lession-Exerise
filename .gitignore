@@ -2,6 +2,7 @@ __pycache__/
 *.pyc
 data/.cache/
 data/secrets.json
+data/azure-speech.json
 data/sessions/
 data/checks/
 data/wordbooks/

@@ -311,6 +311,7 @@ input[type="range"] { width: 100%; accent-color: var(--green); }
 }
 .switch { display: inline-flex; align-items: center; gap: 9px; color: var(--muted); font-size: 13px; cursor: pointer; }
 .switch input { display: none; }
+#session-audio-label { font: inherit; }
 .switch span {
   position: relative;
   width: 38px;

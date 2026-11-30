@@ -182,12 +182,28 @@ class App:
         }
         return data
 
+    def pronunciation_pack(self) -> str | None:
+        root = self.web_dir / "pronunciation"
+        try:
+            manifest = json.loads((root / "jenny-v1" / "manifest.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            manifest = None
+        if (
+            isinstance(manifest, dict)
+            and manifest.get("voice") == "en-US-JennyNeural"
+            and type(manifest.get("clips")) is int
+            and manifest["clips"] == len(self.words.words) > 0
+        ):
+            return "jenny-v1"
+        return "us-v1" if (root / "us-v1").is_dir() else None
+
     def state(self) -> dict[str, Any]:
         progress = self.progress()
         counts = self.counts(progress)
         settings = self.settings()
         sessions = list_sessions(self.data_dir)
         recent = [session_summary(self.data_dir, s) for s in sessions[:8]]
+        pronunciation_pack = self.pronunciation_pack()
         return {
             "version": __version__,
             "server_time": now_iso(),
@@ -199,7 +215,8 @@ class App:
             "recent_sessions": recent,
             "pending": pending_sessions(self.data_dir),
             "ai": ai.ai_status(self.ai_data_dir),
-            "pronunciation_audio": (self.web_dir / "pronunciation" / "us-v1").is_dir(),
+            "pronunciation_audio": pronunciation_pack is not None,
+            "pronunciation_pack": pronunciation_pack,
             "wordbooks": self.words.custom_book_summaries(progress),
             "mysql": self.mysql.status(),
         }
@@ -1052,7 +1069,7 @@ def make_handler(app: App, context: Any = None):
 
         # ------------------------------------------------------------------
         def _static(self, path: str) -> None:
-            if re.fullmatch(r"/pronunciation/us-v1/[a-z0-9][a-z0-9'-]{0,63}\.mp3", path):
+            if re.fullmatch(r"/pronunciation/(?:us-v1|jenny-v1)/[a-z0-9][a-z0-9'-]{0,63}\.mp3", path):
                 clip = app.web_dir / path.lstrip("/")
                 if not clip.is_file():
                     raise ApiError(404, "Not found")

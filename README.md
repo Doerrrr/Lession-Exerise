@@ -60,7 +60,7 @@ EXE 首次运行会在 exe 旁边创建 `data/`；如果目录不可写会改用
 
 ## 词本发音音频
 
-词本和判卷结果页会预加载可见的美式英语音频。浏览器提供 Jenny 时，听写默认使用 Jenny。其他设备默认预加载接下来的词。可以开启「预加载美式发音」以加快切词，或从英文语音列表选择音色。没有现成音频的词由设备语音朗读。
+词本和判卷结果页会预加载可见单词的音频。部署完整 Jenny 音频包后，听写默认预加载 Jenny。平常也可以通过英文语音列表选择设备上的音色。没有现成音频的词由设备语音朗读。
 
 部署时可选生成音频包。用独立 Python 环境安装 `piper-tts==1.4.2` 和 `lameenc==1.8.1`，从 [Piper LJSpeech medium](https://huggingface.co/rhasspy/piper-voices/tree/613b6e5ad36ddca4e70e171957291483dc244d9f/en/en_US/ljspeech/medium) 下载 `en_US-ljspeech-medium.onnx` 和同名 `.onnx.json`。该音色的训练录音来自公有领域的 [LJ Speech Dataset](https://keithito.com/LJ-Speech-Dataset/)。
 
@@ -69,6 +69,16 @@ python tools/build_pronunciations.py --model /path/to/en_US-ljspeech-medium.onnx
 ```
 
 生成的 `web/pronunciation/us-v1/` 随网站部署，网站进程直接读取音频文件。
+
+### Jenny 音频包
+
+在独立 Python 环境中安装 `azure-cognitiveservices-speech==1.53.1`、`numpy` 和 `lameenc==1.8.1`。创建支持 `en-US-JennyNeural` 的 [Azure Speech 资源](https://learn.microsoft.com/azure/ai-services/speech-service/get-started-text-to-speech)，在服务器私有配置 JSON 里设置 `key` 和 `region`，例如 `data/azure-speech.json`，并限制文件权限为 `600`。
+
+```bash
+python tools/build_pronunciations.py --jenny --speech-config data/azure-speech.json --output /path/to/staging/jenny-v1
+```
+
+工具按批生成内置词库的音频，并可续跑。生成后把含 `manifest.json` 的完整 `jenny-v1` 目录移到 `web/pronunciation/`。下一次加载听写设置时会启用 Jenny 音频包。Azure 密钥只用于生成音频。
 
 ## 导入自定义词本
 

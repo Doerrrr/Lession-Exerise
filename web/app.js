@@ -30,7 +30,7 @@ const state = {
   settings: {},
   recent: [],
   pending: [],
-  pronunciationAudio: false,
+  pronunciationPack: '',
   sessionAudioPreloadChoice: null,
   sessionUseClips: null,
   ai: { configured: false, model: 'deepseek-chat', base_url: 'https://api.deepseek.com', masked_key: '' },
@@ -301,8 +301,13 @@ async function loadState() {
     state.mysql = data.mysql || state.mysql;
     state.wordbooks = data.wordbooks || [];
     state.ai = data.ai || state.ai;
-    state.pronunciationAudio = data.pronunciation_audio === true;
-    updateSessionAudioOption();
+    const pack = data.pronunciation_pack === 'jenny-v1' ? 'jenny-v1'
+      : (data.pronunciation_audio === true ? 'us-v1' : '');
+    if (pack !== state.pronunciationPack) {
+      resetPronunciationPreloads();
+      state.pronunciationPack = pack;
+      loadVoices();
+    }
     if (data.settings && data.settings.threshold) state.settings.threshold = data.settings.threshold;
     renderStats();
     renderSources();
@@ -901,7 +906,8 @@ function loadVoices() {
     const all = synth?.getVoices() || [];
     state.voices = all.filter((voice) => /^en/i.test(voice.lang));
     const jenny = jennyVoice();
-    select.replaceChildren(new Option(jenny ? '自动（Jenny）' : '自动（设备音色）', ''));
+    const automatic = jenny || state.pronunciationPack === 'jenny-v1' ? '自动（Jenny）' : '自动（设备音色）';
+    select.replaceChildren(new Option(automatic, ''));
     if (state.voices.length) {
       for (const voice of state.voices) {
         select.add(new Option(`${voice.name} (${voice.lang})`, voice.voiceURI));
@@ -918,7 +924,9 @@ function loadVoices() {
       select.title = chosen.name;
       state.voiceURI = chosen.voiceURI;
     } else {
-      select.options[0].textContent = synth ? '未检测到英文语音' : '不支持语音';
+      if (state.pronunciationPack !== 'jenny-v1') {
+        select.options[0].textContent = synth ? '未检测到英文语音' : '不支持语音';
+      }
       select.title = '';
     }
   }
@@ -1122,13 +1130,14 @@ function pronunciationKey(word) {
 }
 
 function pronunciationClip(key, ctx, priority) {
-  let clip = pronunciationClips.get(key);
-  pronunciationClips.delete(key);
+  const asset = `${state.pronunciationPack}/${key}`;
+  let clip = pronunciationClips.get(asset);
+  pronunciationClips.delete(asset);
   if (!clip || clip.controller?.signal.aborted) {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 6000);
     clip = { buffer: null, loading: null, controller, priority };
-    clip.loading = fetch(`/pronunciation/us-v1/${encodeURIComponent(key)}.mp3`, {
+    clip.loading = fetch(`/pronunciation/${state.pronunciationPack}/${encodeURIComponent(key)}.mp3`, {
       signal: controller.signal, priority,
     }).then((response) => {
       if (response.status === 404) return null;
@@ -1140,7 +1149,7 @@ function pronunciationClip(key, ctx, priority) {
         return buffer;
       })
       .catch(() => {
-        if (pronunciationClips.get(key) === clip) pronunciationClips.delete(key);
+        if (pronunciationClips.get(asset) === clip) pronunciationClips.delete(asset);
         return null;
       })
       .finally(() => {
@@ -1148,7 +1157,7 @@ function pronunciationClip(key, ctx, priority) {
         clip.controller = null;
       });
   }
-  pronunciationClips.set(key, clip);
+  pronunciationClips.set(asset, clip);
   if (pronunciationClips.size > 64) {
     pronunciationClips.delete(pronunciationClips.keys().next().value);
   }
@@ -1156,14 +1165,14 @@ function pronunciationClip(key, ctx, priority) {
 }
 
 function startPronunciationPreloads() {
-  if (!pronunciationPreloadQueue.size) return;
+  if (!state.pronunciationPack || !pronunciationPreloadQueue.size) return;
   const ctx = audioContext();
   if (!ctx) return;
   // Leave connections available for the word the user actually clicks.
   while (pronunciationPreloads < 2 && pronunciationPreloadQueue.size) {
     const key = pronunciationPreloadQueue.values().next().value;
     pronunciationPreloadQueue.delete(key);
-    if (pronunciationClips.has(key)) continue;
+    if (pronunciationClips.has(`${state.pronunciationPack}/${key}`)) continue;
     pronunciationPreloads += 1;
     pronunciationClip(key, ctx, 'low').loading.then(() => {
       pronunciationPreloads -= 1;
@@ -1180,7 +1189,7 @@ function resetPronunciationPreloads() {
 
 function preloadPronunciations(container) {
   resetPronunciationPreloads();
-  if (!state.pronunciationAudio || !('IntersectionObserver' in window)) return;
+  if (!state.pronunciationPack || !('IntersectionObserver' in window)) return;
   pronunciationObserver = new IntersectionObserver((entries, observer) => {
     if (observer !== pronunciationObserver) return;
     for (const entry of entries) {
@@ -1313,7 +1322,7 @@ async function speakWord(button) {
   startAudioKeepAlive();
 
   try {
-    if (state.pronunciationAudio && await playWordClip(preview)) return;
+    if (state.pronunciationPack && await playWordClip(preview)) return;
     if (activeWordPreview !== preview) return;
     setPreviewLoading(preview, false);
     if (!state.voices.length) loadVoices();
@@ -1355,14 +1364,19 @@ function cancelSpeech() {
 }
 
 function useSessionClips() {
-  const hasPreferredVoice = state.voices.some((voice) => voice.voiceURI === state.voicePreference);
-  return state.pronunciationAudio
-    && (state.sessionAudioPreloadChoice ?? (!jennyVoice() && !hasPreferredVoice));
+  if (!state.pronunciationPack) return false;
+  const preferred = state.voices.find((voice) => voice.voiceURI === state.voicePreference);
+  const jenny = jennyVoice();
+  const useDefault = state.pronunciationPack === 'jenny-v1' ? !preferred || preferred === jenny
+    : !preferred && !jenny;
+  return state.sessionAudioPreloadChoice ?? useDefault;
 }
 
 function updateSessionAudioOption() {
-  $('#session-audio-option').classList.toggle('hidden', !state.pronunciationAudio);
+  $('#session-audio-option').classList.toggle('hidden', !state.pronunciationPack);
   $('#session-audio-preload').checked = useSessionClips();
+  $('#session-audio-label').textContent = state.pronunciationPack === 'jenny-v1'
+    ? '预加载 Jenny 发音' : '预加载美式发音';
 }
 
 function prepareSessionAudio() {

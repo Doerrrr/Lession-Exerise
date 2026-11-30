@@ -140,6 +140,28 @@ class ApiTests(unittest.TestCase):
             self.assertEqual(error.exception.code, 404)
             error.exception.close()
 
+    def test_jenny_pack_activates_only_with_complete_manifest(self):
+        self.app.web_dir = self.data / "web"
+        root = self.app.web_dir / "pronunciation"
+        (root / "us-v1").mkdir(parents=True)
+        jenny = root / "jenny-v1"
+        jenny.mkdir()
+        (jenny / "apple.mp3").write_bytes(b"Jenny fixture bytes")
+
+        _, state = self.request("GET", "/api/state")
+        self.assertEqual(state["pronunciation_pack"], "us-v1")
+        manifest = jenny / "manifest.json"
+        manifest.write_text(json.dumps({"voice": "en-US-JennyNeural", "clips": 1}), encoding="utf-8")
+        _, state = self.request("GET", "/api/state")
+        self.assertEqual(state["pronunciation_pack"], "us-v1")
+
+        manifest.write_text(json.dumps({"voice": "en-US-JennyNeural", "clips": 7}), encoding="utf-8")
+        _, state = self.request("GET", "/api/state")
+        self.assertEqual(state["pronunciation_pack"], "jenny-v1")
+        with urllib.request.urlopen(f"{self.base}/pronunciation/jenny-v1/apple.mp3") as response:
+            self.assertEqual(response.headers.get_content_type(), "audio/mpeg")
+            self.assertEqual(response.read(), b"Jenny fixture bytes")
+
     def test_create_session_is_reproducible_and_hides_answers(self):
         body = {"source": "new_cet4", "pool": 5, "count": 3, "seed": 123456,
                 "mode": "auto", "interval": 6, "repeat": 1, "order": "random"}
